@@ -22,6 +22,7 @@ public class WDM_Pedro_Auto extends OpMode {
     private final Pose start2 = p.of(57, 10, 118);
     private final Pose park1 = p.of(10, 96, 118);
     private final Pose park2 = p.of(11, 96, 0);
+    // A path starting in front of the up hive, turn toward parking zone, drive to parking zone then park facing into the field.
     private Path turn() {
         return line(start1, start2).linear(start1, start2);
     }
@@ -30,6 +31,7 @@ public class WDM_Pedro_Auto extends OpMode {
     }
     private Path park() {
         return line(park1, park2).linear(park1, park2); }
+    // This sequence puts all three paths together in order.
     private Command autoRoutine() {
         return sequential(
                 follow(follower, turn()),
@@ -39,12 +41,13 @@ public class WDM_Pedro_Auto extends OpMode {
     }
         @Override
     public void init() {
+        // Initialize the follower and set the starting position.
         Scheduler.reset();
         follower = Constants_New.create(hardwareMap);
         follower.setPose(start1);
         follower.update();
     }
-
+// The start routine runs once.
     @Override
     public void start() {
         schedule(autoRoutine());
