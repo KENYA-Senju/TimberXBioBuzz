@@ -37,6 +37,7 @@ public class wdmMecanum_pedro extends OpMode {
         FlyWheel.setMode(DcMotorEx.RunMode.STOP_AND_RESET_ENCODER);
         FlyWheel.setMode(DcMotorEx.RunMode.RUN_USING_ENCODER);
         feedToFlyWheel = hardwareMap.get(DcMotor.class, "Two");
+        intakeWheel.setDirection(DcMotor.Direction.REVERSE);
    }
 
     @Override
