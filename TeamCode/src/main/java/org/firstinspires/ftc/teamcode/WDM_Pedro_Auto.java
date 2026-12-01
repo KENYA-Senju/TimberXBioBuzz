@@ -13,7 +13,7 @@ import com.pedropathing.ivy.Scheduler;
 import static com.pedropathing.ivy.Scheduler.schedule;
 import static com.pedropathing.ivy.groups.Groups.sequential;
 import static com.pedropathing.ivy.pedro.PedroCommands.follow;
-@Autonomous
+@Autonomous(name = "Pedro_Auto", group = "WDM")
 public class WDM_Pedro_Auto extends OpMode {
     private Follower follower;
     private final PoseFactory p = PoseFactory.degrees();
