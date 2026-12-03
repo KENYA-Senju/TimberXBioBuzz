@@ -19,7 +19,7 @@ public class wdmMecanum_pedro extends OpMode {
     private CRServo rightIntake;
     private DcMotor rubber;
     private Follower follower;
-    double targetFlyWheelVelocity = 1500.0; // A starting flywheel velocity
+    double targetFlyWheelVelocity = 1100.0; // A starting flywheel velocity
     boolean wasDpadRightPressed = false;
     boolean wasDpadLeftPressed = false;
     /**
@@ -43,8 +43,8 @@ public class wdmMecanum_pedro extends OpMode {
     @Override
     public void loop() {
         double forward = -gamepad1.left_stick_y;
-        double strafe = gamepad1.left_stick_x;
-        double turn = gamepad1.right_stick_x;
+        double strafe = -gamepad1.left_stick_x;
+        double turn = -gamepad1.right_stick_x;
 
         follower.manual(forward, strafe,turn);
         follower.update();
@@ -64,12 +64,12 @@ public class wdmMecanum_pedro extends OpMode {
             intakeWheel.setPower(1);
             leftIntake.setPower(1);
             rightIntake.setPower(-1);
-            rubber.setPower(1);
+            rubber.setPower(0.5);
         } else if (gamepad1.left_trigger_pressed) {
             intakeWheel.setPower(-1);
             leftIntake.setPower(1);
             rightIntake.setPower(-1);
-            rubber.setPower(-1);
+            rubber.setPower(-0.5);
         } else {
             intakeWheel.setPower(0);
             leftIntake.setPower(0);
@@ -82,13 +82,21 @@ public class wdmMecanum_pedro extends OpMode {
         if (gamepad1.b){
             FlyWheel.setVelocity(0);
         }
+        if (gamepad1.x) {
+            intakeWheel.setPower(-1);
+        }
+        if (gamepad1.y) {
+            rubber.setPower(-0.1);
+        }
         if (gamepad1.dpad_up) {
-            feedToFlyWheel.setPower(1);
+            feedToFlyWheel.setPower(0.5);
         } else if (gamepad1.dpad_down) {
-            feedToFlyWheel.setPower(-1);
+            feedToFlyWheel.setPower(-0.5);
         } else {
             feedToFlyWheel.setPower(0);
         }
+
+
         telemetry.addData("Target Velocity", targetFlyWheelVelocity);
         telemetry.addData("Actual Velocity", FlyWheel.getVelocity());
         telemetry.update();
