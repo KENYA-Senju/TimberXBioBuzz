@@ -4,6 +4,7 @@ import static com.pedropathing.api.Paths.curve;
 import static com.pedropathing.api.Paths.line;
 import static com.pedropathing.ivy.Scheduler.schedule;
 import static com.pedropathing.ivy.commands.Commands.instant;
+import static com.pedropathing.ivy.commands.Commands.waitMs;
 import static com.pedropathing.ivy.groups.Groups.sequential;
 import static com.pedropathing.ivy.pedro.PedroCommands.follow;
 
@@ -34,8 +35,10 @@ public class WDM_Pedro_Auto extends OpMode {
     private DcMotor rubber;
     // hardware power / velocity held for the whole autonomous
     private static final double INTAKE_POWER = -1.0;
-    private static final double RUBBER_POWER = 1.0;
+    private static final double RUBBER_POWER = -0.5;
     private static final double FLYWHEEL_VELOCITY = 1100.0;
+    // Seconds to keep intake powers running after the 2nd path finishes.
+    private static final double INTAKE_DELAY = 1.5;
     private final PoseFactory p = PoseFactory.degrees();
     // our poses
     private final Pose start1 = p.of(57, 9, 90);
@@ -47,15 +50,14 @@ public class WDM_Pedro_Auto extends OpMode {
 
     // Kept off the west wall: at x = 9.33 the chassis side had only ~1" of room
     // and the curve arrives moving west-southwest, so it was pushed into the wall.
-    private final Pose path1 = p.of(14, 15.2288, -90);
+
+    private final Pose path1 = p.of(9.250, 14.5374, -90);
     private final Pose path1Control1 = p.of(26.2532, 21.4746, 0);
 
-    private final Pose path2 = p.of(14, 10.00, -90);
+    private final Pose path2 = p.of(9.250, 10.50, -90);
 
-    private final Pose point3Start = p.of(9.2826, 9.0618, -90);
-    private final Pose point3 = p.of(56.8793, 11.4888, 90);
-    private final Pose point3Control1 = p.of(33.5261, 20.5873, 0);
-
+    private final Pose point3 = p.of(12.4081, 95.1533, -63.5856);
+    private final Pose point3Control1 = p.of(27.941, 63.8822, 0);
 
     // Hard limit for any single step (step 1 or step 2). Aborts the OpMode if exceeded.
     private static final long STEP_TIMEOUT_MS = 5000; // 5 seconds
@@ -68,18 +70,20 @@ public class WDM_Pedro_Auto extends OpMode {
     // ---- Shooter tuning ----
     private static final int BALLS_TO_SHOOT = 4;
     private static final double SHOOT_VELOCITY_TOLERANCE = 10.0; // within 10 ticks/s
-    private static final double SHOOT_RUBBER_POWER = -0.4;
     private static final double SHOOT_FEED_POWER = -0.5;
 
     // A drop this large from the highest velocity seen counts as a ball launch.
     private static final double FLYWHEEL_DROP_THRESHOLD = 100.0;
 
-    // Fallback 1: max time in step 2 waiting for one ball's velocity drop.
+    // Minimum time in step 1 before trusting at-speed readings (filters startup noise).
+    private static final long MIN_SPINUP_MS = 250;
 
-    // Fallback 2: max time for the entire shoot() command.
+    // Consecutive in-range velocity samples required before feeding.
+    private static final int AT_SPEED_LOOPS = 5;
 
     // Runtime state for shoot() (reset every time the command starts)
     private int ballLaunch;
+    private int atSpeedCount;
     private long shootStartMs;
 
     private long stepStartMs;
@@ -101,10 +105,12 @@ public class WDM_Pedro_Auto extends OpMode {
     }
 
     public Path path2(){
-        return line(path1, path2).constant(path2);
+        return line(path1, path2)
+                .constant(path2)
+                .with(Constants_New.foresightConfig.maxPathSpeed.at(0.25));
     }
     public Path path3() {
-        return curve(point3Start, point3Control1, point3).linear(point3Start, point3);
+        return curve(path2, point3Control1, point3).reverseTangent();
     }
 
     // A path starting in front of the up hive, turn toward parking zone, drive to parking zone then park facing into the field.
@@ -121,12 +127,16 @@ public class WDM_Pedro_Auto extends OpMode {
                     long now = System.currentTimeMillis();
 
                     ballLaunch = 0;
+                    atSpeedCount = 0;
                     shootStartMs = now;
                     stepStartMs = now;      // Step 1 starts now
                     feedStartMs = 0;
                     peakVelocity = 0;
                     feeding = false;
                     shootAborted = false;
+
+                    // Keep the rubber feed wheel off until the launcher is up to speed.
+                    rubber.setPower(0);
 
                     FlyWheel.setVelocity(FLYWHEEL_VELOCITY);
                 })
@@ -147,19 +157,40 @@ public class WDM_Pedro_Auto extends OpMode {
 
                     double velocity = FlyWheel.getVelocity();
 
+                    telemetry.addData("Balls launched", ballLaunch);
+                    telemetry.addData("Feeding", feeding);
+
                     // Step 1: spin up / spin back up.
                     if (!feeding) {
                         FlyWheel.setVelocity(FLYWHEEL_VELOCITY);
 
-                        if (Math.abs(velocity - FLYWHEEL_VELOCITY) <= SHOOT_VELOCITY_TOLERANCE) {
+                        boolean inRange =
+                                velocity >= FLYWHEEL_VELOCITY - SHOOT_VELOCITY_TOLERANCE
+                                        && velocity <= FLYWHEEL_VELOCITY + SHOOT_VELOCITY_TOLERANCE;
+
+                        // Ignore startup noise right after the motor is commanded.
+                        boolean minSpinupElapsed = (now - stepStartMs) >= MIN_SPINUP_MS;
+
+                        // Require several consecutive good samples, not just one.
+                        if (inRange && minSpinupElapsed) {
+                            atSpeedCount++;
+                        } else {
+                            atSpeedCount = 0;
+                        }
+
+                        telemetry.addData("Flywheel Velocity", velocity);
+                        telemetry.addData("At-speed loops", atSpeedCount);
+
+                        if (atSpeedCount >= AT_SPEED_LOOPS) {
                             // Step 2 starts now.
                             feeding = true;
                             feedStartMs = now;
                             stepStartMs = now;
                             peakVelocity = velocity;
+                            atSpeedCount = 0;
 
-                            rubber.setPower(SHOOT_RUBBER_POWER);
                             feedToFlyWheel.setPower(SHOOT_FEED_POWER);
+                            rubber.setPower(RUBBER_POWER);
                         }
                         return;
                     }
@@ -183,22 +214,29 @@ public class WDM_Pedro_Auto extends OpMode {
 
                         // Next execute() starts step 1 again.
                         stepStartMs = now;
+                        atSpeedCount = 0;
                     }
                 })
                 .setDone(() -> ballLaunch >= BALLS_TO_SHOOT || shootAborted)
                 .setEnd(endCondition -> {
                     stopShootingMotors();
 
-                    if (shootAborted) {
-                        rubber.setPower(0);
-                    } else {
-                        rubber.setPower(SHOOT_RUBBER_POWER);
+                    // Resume the intake/transfer after a normal shoot.
+                    if (!shootAborted) {
+                        rubber.setPower(RUBBER_POWER);
                     }
                 });
     }
+    private Command prepareIntake() {
+        return instant(() -> {
+            intakeWheel.setPower(-1);
+            leftIntake.setPower(1);
+            rightIntake.setPower(-1);
+        });
+    }
     private void stopShootingMotors() {
-        rubber.setPower(0);
         feedToFlyWheel.setPower(0);
+        rubber.setPower(0);
     }
     private void abortProgram() {
         shootAborted = true;
@@ -214,6 +252,10 @@ public class WDM_Pedro_Auto extends OpMode {
         return sequential(
                 shoot(),
                 follow(follower, path1()),
+                prepareIntake(),
+                follow(follower,path2()),
+                waitMs((long) (INTAKE_DELAY * 1000)),
+                follow(follower,path3()),
                 instant(this::stopMechanisms)
         );
     }
@@ -242,13 +284,14 @@ public class WDM_Pedro_Auto extends OpMode {
     public void start() {
         schedule(autoRoutine());
         // Run hardware for the entire autonomous, until all paths are completed.
-        startMechanisms();
+//        startMechanisms();
     }
 
     @Override
     public void loop() {
         follower.update();
         Scheduler.execute();
+        telemetry.update();
     }
 
     // Power intake/rubber and servos, and spin up the flywheel, for the whole routine.

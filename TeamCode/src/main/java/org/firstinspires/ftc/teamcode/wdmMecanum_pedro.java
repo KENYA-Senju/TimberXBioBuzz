@@ -51,12 +51,7 @@ public class wdmMecanum_pedro extends OpMode {
         //Setting the flywheel veloicty
         boolean isDpadRightPressed = gamepad1.dpad_right;
         boolean isDpadLeftPressed = gamepad1.dpad_left;
-        if (isDpadRightPressed && !wasDpadRightPressed) {
-            targetFlyWheelVelocity += 10;
-        }
-        if (isDpadLeftPressed && !wasDpadLeftPressed) {
-            targetFlyWheelVelocity -= 10;
-        }
+
         wasDpadRightPressed = isDpadRightPressed;
         wasDpadLeftPressed = isDpadLeftPressed;
         // Control of intake and shooter - Copied from Author's OBJ

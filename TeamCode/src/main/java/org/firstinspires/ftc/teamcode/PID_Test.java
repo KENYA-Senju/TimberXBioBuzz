@@ -19,7 +19,7 @@ public class PID_Test extends OpMode {
     private CRServo rightIntake;
     private DcMotor rubber;
     private Follower follower;
-    double targetFlyWheelVelocity = 1500.0; // A starting flywheel velocity
+    double targetFlyWheelVelocity = 1100.0; // A starting flywheel velocity
     boolean wasDpadRightPressed = false;
     boolean wasDpadLeftPressed = false;
     /**
@@ -58,7 +58,7 @@ public class PID_Test extends OpMode {
         }
         wasDpadRightPressed = isDpadRightPressed;
         wasDpadLeftPressed = isDpadLeftPressed;
-        // Control of intake and shooter - Copied from Author's OBJ
+        // Control of intake and shooter - Copied from Author's OBJz
         if (gamepad1.right_trigger_pressed) {
             intakeWheel.setPower(-1);
             leftIntake.setPower(1);
