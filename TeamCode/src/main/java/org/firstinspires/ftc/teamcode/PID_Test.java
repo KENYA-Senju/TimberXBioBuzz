@@ -10,7 +10,7 @@ import com.qualcomm.robotcore.hardware.DcMotorEx;
 
 import org.firstinspires.ftc.teamcode.pedro.Constants_New;
 
-@TeleOp(name = "Pedro Mecanum", group = "WDM")
+@TeleOp(name = "Pedro Mecanum PID Test", group = "WDM")
 public class PID_Test extends OpMode {
     private DcMotor feedToFlyWheel;
     private DcMotorEx FlyWheel;

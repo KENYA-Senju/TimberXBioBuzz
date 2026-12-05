@@ -20,6 +20,11 @@ public class wdmMecanum_pedro extends OpMode {
     private DcMotor rubber;
     private Follower follower;
     double targetFlyWheelVelocity = 1100.0; // A starting flywheel velocity
+
+    double LOCK = 0.5;
+
+    boolean SPIN = false;
+    boolean wasRightBumperPressed = false;
     boolean wasDpadRightPressed = false;
     boolean wasDpadLeftPressed = false;
     /**
@@ -40,6 +45,15 @@ public class wdmMecanum_pedro extends OpMode {
         intakeWheel.setDirection(DcMotor.Direction.REVERSE);
    }
 
+    private void handleFeedLock() {
+        boolean isRightBumperPressed = gamepad1.right_bumper;
+        if (isRightBumperPressed && !wasRightBumperPressed) {
+            LOCK = -LOCK;
+            feedToFlyWheel.setPower(LOCK);
+        }
+        wasRightBumperPressed = isRightBumperPressed;
+    }
+
     @Override
     public void loop() {
         double forward = -gamepad1.left_stick_y;
@@ -48,6 +62,7 @@ public class wdmMecanum_pedro extends OpMode {
 
         follower.manual(forward, strafe,turn);
         follower.update();
+        handleFeedLock();
         //Setting the flywheel veloicty
         boolean isDpadRightPressed = gamepad1.dpad_right;
         boolean isDpadLeftPressed = gamepad1.dpad_left;
@@ -72,10 +87,13 @@ public class wdmMecanum_pedro extends OpMode {
             rubber.setPower(0);
         }
         if (gamepad1.a) {
-            FlyWheel.setVelocity(targetFlyWheelVelocity);
-        }
-        if (gamepad1.b){
-            FlyWheel.setVelocity(0);
+            if(SPIN) {
+                FlyWheel.setVelocity(0);
+                SPIN = false;
+            }else {
+                FlyWheel.setVelocity(targetFlyWheelVelocity);
+                SPIN = true;
+            }
         }
         if (gamepad1.x) {
             intakeWheel.setPower(-1);
@@ -83,15 +101,19 @@ public class wdmMecanum_pedro extends OpMode {
         if (gamepad1.y) {
             rubber.setPower(-0.1);
         }
+
+
         if (gamepad1.dpad_up) {
-            feedToFlyWheel.setPower(0.5);
-        } else if (gamepad1.dpad_down) {
             feedToFlyWheel.setPower(-0.5);
+        } else if (gamepad1.dpad_down) {
+            feedToFlyWheel.setPower(0.5);
         } else {
-            feedToFlyWheel.setPower(0);
+            feedToFlyWheel.setPower(LOCK);
         }
 
 
+        telemetry.addData("OpMode", getClass().getSimpleName());
+        telemetry.addData("LOCK", LOCK);
         telemetry.addData("Target Velocity", targetFlyWheelVelocity);
         telemetry.addData("Actual Velocity", FlyWheel.getVelocity());
         telemetry.update();
