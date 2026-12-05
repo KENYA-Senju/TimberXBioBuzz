@@ -49,14 +49,14 @@ public class wdmSlantFar extends OpMode {
     private final Pose park2 = p.of(11, 96, 0);
 
     private final Pose start = p.of(25.5, 9, 35);
-    private final Pose path1 = p.of(10.3697, 122.9971, 0);
 
     public Path path1() {
-        return line(start, path1).linear(start, path1);
+        return line(start, point3).linear(start, point3);
     }
     private final Pose path2 = p.of(9.250, 10.50, -90);
 
-    private final Pose point3 = p.of(12.4081, 95.1533, -63.5856);
+    // x bumped right to clear the left wall (robot hit wall near x~21.5 on a straight approach).
+    private final Pose point3 = p.of(24.0, 95.1533, -63.5856);
     private final Pose point3Control1 = p.of(27.941, 63.8822, 0);
 
     // Hard limit for any single step (step 1 or step 2). Aborts the OpMode if exceeded.
@@ -104,11 +104,11 @@ public class wdmSlantFar extends OpMode {
         return curve(start, path1Control1, path1).heading(ccwTurn);
     }*/
 
-    public Path path2(){
-        return line(path1, path2)
-                .constant(path2)
-                .with(Constants_New.foresightConfig.maxPathSpeed.at(0.25));
-    }
+//    public Path path2(){
+//        return line(path1, path2)
+//                .constant(path2)
+//                .with(Constants_New.foresightConfig.maxPathSpeed.at(0.25));
+//    }
     public Path path3() {
         return curve(path2, point3Control1, point3).reverseTangent();
     }
