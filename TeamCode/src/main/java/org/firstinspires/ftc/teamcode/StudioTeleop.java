@@ -12,16 +12,16 @@ import com.qualcomm.robotcore.hardware.DcMotorEx;
 
 import org.firstinspires.ftc.teamcode.pedro.Constants_New;
 
-@TeleOp(name = "Pedro Mecanum", group = "WDM")
-public class wdmMecanum_pedro extends OpMode {
+@TeleOp(name = "Studio Teleop", group = "Competition-ready")
+public class StudioTeleop extends OpMode {
     private static final String CAMERA_NAME = "webcam 1";
 
-    // ---- Launch navigation (hold left stick) ----
+    // ---- AprilTag aim/navigation (hold stick buttons) ----
     // AprilTag gives absolute field pose; Pinpoint/Pedro odometry tracks between tags.
+    // Left stick:  nav to 54" from hive/tag, perpendicular to hive face, then shoot.
+    // Right stick: nav to 54" from hive/tag, facing the tag (can shoot from the side), then shoot.
     private static final PoseFactory POSES = PoseFactory.degrees();
-    private static final Pose LAUNCH_POSE = POSES.of(25.5, 9, 35);
 
-    private static final String LAUNCH_GOAL_LABEL = BioBuzzField.RED_AUDIENCE;
     private static final long GOAL_TAG_MAX_AGE_MS = 500;
 
     // Re-localize from a fresh tag whenever one is visible.
@@ -29,11 +29,12 @@ public class wdmMecanum_pedro extends OpMode {
     // Ignore tiny tag/odometry disagreement to reduce jitter.
     private static final double RELOCALIZE_POSITION_THRESHOLD_IN = 2.0;
     private static final double RELOCALIZE_HEADING_THRESHOLD_DEG = 4.0;
-    private static final double ARRIVAL_POSITION_TOLERANCE_IN = 1.5;
-    private static final double ARRIVAL_HEADING_TOLERANCE_DEG = 3.0;
-    private static final long ARRIVAL_SETTLE_MS = 150;
-    private static final long NAVIGATION_TIMEOUT_MS = 25000;
-    private static final long GOAL_VERIFY_TIMEOUT_MS = 3000;
+
+    private static final double AIM_DISTANCE_IN = 54.0;
+    private static final double AIM_POSITION_TOLERANCE_IN = 2.0;
+    private static final double AIM_HEADING_TOLERANCE_DEG = 4.0;
+    private static final long AIM_SETTLE_MS = 150;
+    private static final long AIM_TIMEOUT_MS = 25000;
 
     // ---- Shooter / launch sequence tuning (kept in sync with wdmSlantFar) ----
     private static final double FLYWHEEL_VELOCITY = 1100.0;
@@ -85,6 +86,22 @@ private static final double RUBBER_POWER = -1.0;
     private boolean hasVisionPose = false;
     private boolean poseCorrectedThisLoop = false;
 
+    // ---- Aim mode state (hold left/right stick) ----
+    // Left stick: perpendicular to hive, 54" away. Right stick: face hive/tag, 54" away.
+    private boolean aimMode = false;
+    private boolean aimPerpendicular = false;
+    private boolean wasAimButtonPressed = false;
+    private long aimStartMs;
+    private long aimSettledSinceMs = -1;
+    private String aimStatus = "Idle";
+    private GoalTagVision.GoalTarget aimTarget;
+    private boolean hasAimTag = false;
+    private double aimTagX;
+    private double aimTagY;
+    private String aimTagLabel = "";
+    private double aimTagRangeIn = Double.NaN;
+    private double aimTagBearingDeg = Double.NaN;
+
     // ---- shoot() runtime state (mirrors wdmSlantFar) ----
     private int ballLaunch;
     private int atSpeedCount;
@@ -118,18 +135,13 @@ private static final double RUBBER_POWER = -1.0;
     @Override
     public void loop() {
         handleLaunchButton();
+        handleAimButton();
 
-        if (launchMode) {
-            // Continuously fuse AprilTag absolute pose into Pedro/Pinpoint odometry.
-            poseCorrectedThisLoop = relocalizeFromVision();
-
-            if (launchState == LaunchState.NAVIGATING) {
-                updateNavigation();
-            } else if (launchState == LaunchState.VERIFYING_GOAL) {
-                updateGoalVerification();
-            } else if (launchState == LaunchState.SHOOTING) {
-                updateLaunchSequence();
-            }
+        if (aimMode) {
+            // Only perpendicular mode uses absolute field localization.
+            // Face-tag mode is purely camera range/bearing based (no field-pose correction).
+            poseCorrectedThisLoop = aimPerpendicular && relocalizeFromVision();
+            updateAimMode();
         } else {
             runManualControl();
         }
@@ -203,24 +215,292 @@ private static final double RUBBER_POWER = -1.0;
 
         if (!pressed) {
             wasLaunchButtonPressed = false;
-            if (launchMode) {
-                cancelLaunchMode("button released");
+            if (aimMode && aimPerpendicular) {
+                cancelAimMode("button released");
             }
             return;
         }
 
-        if (launchMode || wasLaunchButtonPressed) {
+        if (aimMode || wasLaunchButtonPressed) {
             return;
         }
 
         wasLaunchButtonPressed = true;
 
         if (vision == null || !vision.isAvailable()) {
-            launchStatus = "Camera unavailable";
+            aimStatus = "Camera unavailable";
             return;
         }
 
-        beginNavigation();
+        // Left stick: perpendicular to hive, 54" away.
+        beginAimMode(true);
+    }
+
+    private void handleAimButton() {
+        boolean pressed = gamepad1.right_stick_button;
+
+        if (!pressed) {
+            wasAimButtonPressed = false;
+            if (aimMode && !aimPerpendicular) {
+                cancelAimMode("button released");
+            }
+            return;
+        }
+
+        if (aimMode || wasAimButtonPressed) {
+            return;
+        }
+
+        wasAimButtonPressed = true;
+
+        if (vision == null || !vision.isAvailable()) {
+            aimStatus = "Camera unavailable";
+            return;
+        }
+
+        // Right stick: face the tag/hive, 54" away (side shots allowed).
+        beginAimMode(false);
+    }
+
+    private void beginAimMode(boolean perpendicular) {
+        long now = System.currentTimeMillis();
+
+        aimMode = true;
+        aimPerpendicular = perpendicular;
+        launchState = LaunchState.NAVIGATING;
+        aimStartMs = now;
+        aimSettledSinceMs = -1;
+        hasAimTag = false;
+        aimTagLabel = "";
+        aimTarget = null;
+        hasVisionPose = false;
+        aimTagRangeIn = Double.NaN;
+        aimTagBearingDeg = Double.NaN;
+        aimStatus = perpendicular
+                ? "Navigating perpendicular to hive (54\")"
+                : "Aiming at hive tag (54\")";
+
+        launchMode = false;
+        launchTarget = null;
+
+        stopMechanisms();
+        follower.stop();
+
+        // Seed from vision now if available; otherwise keep current Pinpoint pose.
+        relocalizeFromVision();
+        updateAimTargetFromVision();
+
+        if (aimPerpendicular) {
+            Pose desired = computeDesiredAimPose();
+            if (desired != null) {
+                Pose start = follower.pose();
+                follower.follow(Paths.line(start, desired).linear(start, desired));
+            } else {
+                follower.hold(follower.pose());
+                aimStatus = "Waiting for goal tag";
+            }
+        } else {
+            // Face-tag mode uses direct range/bearing control (no field-path strafing).
+            follower.stop();
+            aimStatus = "Waiting for goal tag";
+        }
+    }
+
+    private void updateAimMode() {
+        long now = System.currentTimeMillis();
+
+        if (launchState == LaunchState.SHOOTING) {
+            updateLaunchSequence();
+            return;
+        }
+
+        // Update which tag/goal we are aiming at whenever one is visible.
+        updateAimTargetFromVision();
+
+        if (aimPerpendicular) {
+            Pose desired = computeDesiredAimPose();
+            if (desired == null) {
+                aimStatus = "Waiting for goal tag";
+                follower.hold(follower.pose());
+                if (now - aimStartMs >= AIM_TIMEOUT_MS) {
+                    cancelAimMode("no goal tag seen");
+                }
+                return;
+            }
+
+            // Re-anchor path when vision corrected pose or as we refine the target.
+            Pose start = follower.pose();
+            double distToDesired = start.distance(desired);
+            if (poseCorrectedThisLoop || distToDesired > AIM_POSITION_TOLERANCE_IN) {
+                follower.follow(Paths.line(start, desired).linear(start, desired));
+            }
+
+            double headingError = Math.abs(normalizeDegrees(
+                    Math.toDegrees(start.heading() - desired.heading())));
+            double rangeToTag = Math.hypot(start.x() - aimTagX, start.y() - aimTagY);
+            double rangeError = Math.abs(rangeToTag - AIM_DISTANCE_IN);
+
+            boolean atAim = rangeError <= AIM_POSITION_TOLERANCE_IN
+                    && headingError <= AIM_HEADING_TOLERANCE_DEG;
+
+            telemetry.addData("Aim mode type", "PERPENDICULAR");
+            telemetry.addData("Aim range (in)", "%.1f", rangeToTag);
+            telemetry.addData("Aim range err (in)", "%.1f", rangeError);
+            telemetry.addData("Aim heading err (deg)", "%.1f", headingError);
+
+            if (atAim) {
+                if (aimSettledSinceMs < 0) {
+                    aimSettledSinceMs = now;
+                } else if (now - aimSettledSinceMs >= AIM_SETTLE_MS) {
+                    follower.stop();
+                    follower.hold(desired);
+                    GoalTagVision.GoalTarget target = findLaunchGoal();
+                    if (target != null) {
+                        beginShooting(target);
+                    } else if (aimTarget != null) {
+                        beginShooting(aimTarget);
+                    } else {
+                        aimStatus = "At aim pose - verifying goal";
+                    }
+                    return;
+                }
+                aimStatus = "Settling at aim pose";
+            } else {
+                aimSettledSinceMs = -1;
+                aimStatus = "Perp to " + aimTagLabel
+                        + String.format(" (range %.1f\", err %.1f deg)", rangeToTag, headingError);
+            }
+
+            if (now - aimStartMs >= AIM_TIMEOUT_MS) {
+                cancelAimMode("aim timeout");
+            }
+            return;
+        }
+
+        // Right stick: face tag and move forward/backward only (no strafe) to reach 54".
+        if (aimTarget == null || Double.isNaN(aimTagRangeIn) || Double.isNaN(aimTagBearingDeg)) {
+            aimStatus = "Waiting for goal tag";
+            follower.manual(0, 0, 0);
+            if (now - aimStartMs >= AIM_TIMEOUT_MS) {
+                cancelAimMode("no goal tag seen");
+            }
+            return;
+        }
+
+        double rangeError = aimTagRangeIn - AIM_DISTANCE_IN; // + too far, - too close
+        double headingError = aimTagBearingDeg; // bearing 0 means facing tag
+
+        telemetry.addData("Aim mode type", "FACE TAG (no strafe)");
+        telemetry.addData("Aim range (in)", "%.1f", aimTagRangeIn);
+        telemetry.addData("Aim range err (in)", "%.1f", rangeError);
+        telemetry.addData("Aim bearing err (deg)", "%.1f", headingError);
+
+        boolean atAim = Math.abs(rangeError) <= AIM_POSITION_TOLERANCE_IN
+                && Math.abs(headingError) <= AIM_HEADING_TOLERANCE_DEG;
+
+        if (atAim) {
+            follower.manual(0, 0, 0);
+            if (aimSettledSinceMs < 0) {
+                aimSettledSinceMs = now;
+            } else if (now - aimSettledSinceMs >= AIM_SETTLE_MS) {
+                follower.stop();
+                follower.hold(follower.pose());
+                GoalTagVision.GoalTarget target = findLaunchGoal();
+                if (target != null) {
+                    beginShooting(target);
+                } else if (aimTarget != null) {
+                    beginShooting(aimTarget);
+                } else {
+                    aimStatus = "At aim pose - verifying goal";
+                }
+                return;
+            }
+            aimStatus = "Settling at aim pose";
+            return;
+        }
+
+        aimSettledSinceMs = -1;
+
+        double forward = clamp(rangeError * 0.03, -0.35, 0.35);
+        double turn = clamp(headingError * 0.015, -0.25, 0.25);
+
+        // Deadband to avoid jitter.
+        if (Math.abs(rangeError) <= AIM_POSITION_TOLERANCE_IN) forward = 0;
+        if (Math.abs(headingError) <= AIM_HEADING_TOLERANCE_DEG) turn = 0;
+
+        // Intentionally no strafe: forward/backward + turn only.
+        follower.manual(forward, 0, turn);
+        aimStatus = "Facing " + aimTagLabel
+                + String.format(" (range %.1f\", bearing %.1f deg)", aimTagRangeIn, aimTagBearingDeg);
+
+        if (now - aimStartMs >= AIM_TIMEOUT_MS) {
+            cancelAimMode("aim timeout");
+        }
+    }
+
+    private void updateAimTargetFromVision() {
+        GoalTagVision.GoalTarget best = findLaunchGoal();
+        if (best == null) {
+            // Keep last known tag measurement (best effort when interrupted).
+            return;
+        }
+
+        double[] center = BioBuzzField.clusterCenterPedro(best.label);
+        if (center == null) {
+            return;
+        }
+
+        aimTarget = best;
+        aimTagX = center[0];
+        aimTagY = center[1];
+        aimTagLabel = best.label;
+        aimTagRangeIn = best.rangeIn;
+        aimTagBearingDeg = best.bearingDeg;
+        hasAimTag = true;
+    }
+
+    private Pose computeDesiredAimPose() {
+        if (!hasAimTag) {
+            return null;
+        }
+
+        if (aimPerpendicular) {
+            // Perpendicular to hive face: use known cluster face normal + current localized pose.
+            // (Needs correct vision localization/frame mapping.)
+            double[] pose = BioBuzzField.clusterPerpendicularAimPosePedro(aimTagLabel, AIM_DISTANCE_IN);
+            if (pose == null) {
+                return null;
+            }
+            return POSES.of(pose[0], pose[1], pose[2]);
+        }
+
+        // Fallback pose estimate for face-tag mode (not used for manual control path).
+        return computeAimPose(aimTagX, aimTagY, follower.pose());
+    }
+
+    private Pose computeAimPose(double tagX, double tagY, Pose current) {
+        double dx = current.x() - tagX;
+        double dy = current.y() - tagY;
+        double dist = Math.hypot(dx, dy);
+        if (dist < 1e-6) {
+            double headingToTag = Math.atan2(tagY - current.y(), tagX - current.x());
+            return POSES.of(current.x(), current.y(), Math.toDegrees(headingToTag));
+        }
+        double desiredX = tagX + (dx / dist) * AIM_DISTANCE_IN;
+        double desiredY = tagY + (dy / dist) * AIM_DISTANCE_IN;
+        double headingToTag = Math.atan2(tagY - desiredY, tagX - desiredX);
+        return POSES.of(desiredX, desiredY, Math.toDegrees(headingToTag));
+    }
+
+    private void cancelAimMode(String reason) {
+        aimMode = false;
+        launchState = LaunchState.IDLE;
+        aimTarget = null;
+        hasAimTag = false;
+        SPIN = false;
+        aimStatus = "Canceled: " + reason;
+        follower.stop();
+        stopMechanisms();
     }
 
     /**
@@ -256,93 +536,11 @@ private static final double RUBBER_POWER = -1.0;
         return true;
     }
 
-    private void beginNavigation() {
-        long now = System.currentTimeMillis();
-
-        launchMode = true;
-        launchState = LaunchState.NAVIGATING;
-        launchTarget = null;
-        navigationStartMs = now;
-        arrivalStartMs = 0;
-        settledSinceMs = -1;
-        hasVisionPose = false;
-        launchStatus = "Navigating to launch pose";
-
-        stopMechanisms();
-        follower.stop();
-
-        // Seed from vision now if available; otherwise keep current Pinpoint pose
-        // and correct it as soon as a tag is seen.
-        relocalizeFromVision();
-
-        Pose start = follower.pose();
-        follower.follow(Paths.line(start, LAUNCH_POSE).linear(start, LAUNCH_POSE));
-    }
-
-    private void updateNavigation() {
-        long now = System.currentTimeMillis();
-
-        // Re-anchor path only when vision actually corrected pose, to avoid jitter.
-        if (poseCorrectedThisLoop) {
-            Pose start = follower.pose();
-            if (start.distance(LAUNCH_POSE) > ARRIVAL_POSITION_TOLERANCE_IN) {
-                follower.follow(Paths.line(start, LAUNCH_POSE).linear(start, LAUNCH_POSE));
-            }
-        }
-
-        Pose pose = follower.pose();
-        double positionError = pose.distance(LAUNCH_POSE);
-        double headingError = Math.abs(normalizeDegrees(
-                Math.toDegrees(pose.heading() - LAUNCH_POSE.heading())));
-
-        boolean atPose = positionError <= ARRIVAL_POSITION_TOLERANCE_IN
-                && headingError <= ARRIVAL_HEADING_TOLERANCE_DEG;
-
-        if (atPose) {
-            if (settledSinceMs < 0) {
-                settledSinceMs = now;
-            } else if (now - settledSinceMs >= ARRIVAL_SETTLE_MS) {
-                follower.stop();
-                follower.hold(LAUNCH_POSE);
-                arrivalStartMs = now;
-                launchState = LaunchState.VERIFYING_GOAL;
-                launchStatus = "At launch pose - verifying goal";
-                return;
-            }
-        } else {
-            settledSinceMs = -1;
-        }
-
-        if (now - navigationStartMs >= NAVIGATION_TIMEOUT_MS) {
-            cancelLaunchMode("navigation timeout");
-        }
-    }
-
-    private void updateGoalVerification() {
-        long now = System.currentTimeMillis();
-
-        GoalTagVision.GoalTarget target = findLaunchGoal();
-        if (target != null) {
-            beginShooting(target);
-            return;
-        }
-
-        // If we never actually saw a tag, don't shoot blindly from odometry alone.
-        if (!hasVisionPose) {
-            launchStatus = "Waiting for AprilTag to confirm pose";
-        }
-
-        if (now - arrivalStartMs >= GOAL_VERIFY_TIMEOUT_MS) {
-            cancelLaunchMode(hasVisionPose
-                    ? "no up-facing " + LAUNCH_GOAL_LABEL + " goal"
-                    : "no AprilTag pose seen");
-        }
-    }
+    // (old fixed-pose navigation removed; left/right stick now use AprilTag aim modes)
 
     /**
-     * The launch pose assumes the RED audience CELL is the one facing up, so
-     * only that cluster is a valid target here.  If the other CELL is up the
-     * goal is roughly 25 degrees to the left and shooting would miss.
+     * Finds an up-facing RED or BLUE alliance goal tag. Any scorable goal is accepted
+     * (pose/telemetry are updated from all visible tags; this gates the shoot).
      */
     private GoalTagVision.GoalTarget findLaunchGoal() {
         if (vision == null || !vision.isAvailable()) {
@@ -351,10 +549,7 @@ private static final double RUBBER_POWER = -1.0;
 
         GoalTagVision.GoalTarget best = null;
         for (GoalTagVision.GoalTarget target : vision.getGoalTargets(GOAL_TAG_MAX_AGE_MS)) {
-            if (!target.isScorable() || !target.isRed()) {
-                continue;
-            }
-            if (!LAUNCH_GOAL_LABEL.equals(target.label)) {
+            if (!target.isScorable()) {
                 continue;
             }
             if (best == null
@@ -378,10 +573,13 @@ private static final double RUBBER_POWER = -1.0;
         peakVelocity = 0;
         feeding = false;
         launchStatus = "Shooting at " + target.label + " (" + target.percentVisible + "%)";
+        aimStatus = launchStatus;
 
-        // Hold the launch pose while shooting.
+        // Hold the computed aim pose while shooting.
+        Pose desired = computeDesiredAimPose();
+        Pose holdPose = desired != null ? desired : follower.pose();
         follower.stop();
-        follower.hold(LAUNCH_POSE);
+        follower.hold(holdPose);
 
         // Match wdmSlantFar: intakes off, feed gate closed, rubber off while the
         // flywheel spins up.  Without this the manual LOCK power would keep
@@ -492,20 +690,26 @@ private static final double RUBBER_POWER = -1.0;
 
     private void cancelLaunchMode(String reason) {
         launchMode = false;
+        aimMode = false;
         launchState = LaunchState.IDLE;
         launchTarget = null;
+        hasAimTag = false;
         SPIN = false;
         launchStatus = "Canceled: " + reason;
+        aimStatus = launchStatus;
         follower.stop();
         stopMechanisms();
     }
 
     private void finishLaunchMode(String reason) {
         launchMode = false;
+        aimMode = false;
         launchState = LaunchState.IDLE;
         launchTarget = null;
+        hasAimTag = false;
         SPIN = false;
         launchStatus = "Finished: " + reason;
+        aimStatus = launchStatus;
         follower.stop();
         stopMechanisms();
     }
@@ -520,18 +724,26 @@ private static final double RUBBER_POWER = -1.0;
         return wrapped;
     }
 
+    private static double clamp(double value, double min, double max) {
+        return Math.max(min, Math.min(max, value));
+    }
+
     private void reportTelemetry() {
         telemetry.addData("OpMode", getClass().getSimpleName());
         telemetry.addData("LOCK", LOCK);
         telemetry.addData("Target Velocity", targetFlyWheelVelocity);
         telemetry.addData("Actual Velocity", FlyWheel.getVelocity());
-        telemetry.addData("Launch mode", launchMode ? launchState.toString() : launchStatus);
+        telemetry.addData("Aim mode", aimMode ? (launchState == LaunchState.SHOOTING ? "SHOOTING" : aimStatus) : aimStatus);
 
         Pose pose = follower.pose();
         telemetry.addData("Pedro pose", "%.1f, %.1f, %.1f",
                 pose.x(), pose.y(), Math.toDegrees(pose.heading()));
-        telemetry.addData("Launch target", "%.1f, %.1f, %.0f",
-                LAUNCH_POSE.x(), LAUNCH_POSE.y(), Math.toDegrees(LAUNCH_POSE.heading()));
+        Pose desired = computeDesiredAimPose();
+        if (desired != null) {
+            telemetry.addData("Aim target", "%.1f, %.1f, %.0f (%s, %s)",
+                    desired.x(), desired.y(), Math.toDegrees(desired.heading()),
+                    aimTagLabel, aimPerpendicular ? "perp" : "face-tag");
+        }
         telemetry.addData("Has vision pose", hasVisionPose);
 
         if (vision != null && vision.isAvailable()) {
@@ -565,13 +777,21 @@ private static final double RUBBER_POWER = -1.0;
             telemetry.addData("Goal tag", "camera unavailable");
         } else {
             telemetry.addData("Goal tag", "none scorable in view");
-            // Show why a cluster was rejected (usually because its CELL is down).
-            if (vision != null) {
-                for (GoalTagVision.GoalTarget seen : vision.getGoalTargets(GOAL_TAG_MAX_AGE_MS)) {
-                    telemetry.addData("Seen",
-                            seen.label + " roll " + String.format("%.1f", seen.rollDeg)
-                                    + (seen.isScorable() ? " UP" : " down"));
-                }
+        }
+
+        // Always show any visible red/blue alliance goal tags (updates telemetry whenever seen).
+        if (vision != null && vision.isAvailable()) {
+            boolean anySeen = false;
+            for (GoalTagVision.GoalTarget seen : vision.getGoalTargets(GOAL_TAG_MAX_AGE_MS)) {
+                anySeen = true;
+                telemetry.addData("Seen goal tag",
+                        seen.label + " (" + seen.alliance + ") roll "
+                                + String.format("%.1f", seen.rollDeg)
+                                + (seen.isScorable() ? " UP" : " down")
+                                + " age " + seen.ageMs + "ms");
+            }
+            if (!anySeen) {
+                telemetry.addData("Seen goal tag", "none");
             }
         }
 

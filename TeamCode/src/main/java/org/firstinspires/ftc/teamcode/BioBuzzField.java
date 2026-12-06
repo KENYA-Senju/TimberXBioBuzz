@@ -155,4 +155,49 @@ public final class BioBuzzField {
         }
         return wrapped;
     }
+
+    /** Flat-reference cluster centre in Pedro frame for a known BIOBUZZ cluster name. */
+    public static double[] clusterCenterPedro(String name) {
+        double x;
+        double y;
+        if (RED_SCORING.equals(name)) {
+            x = SCORING_X_IN; y = RED_Y_IN;
+        } else if (RED_AUDIENCE.equals(name)) {
+            x = AUDIENCE_X_IN; y = RED_Y_IN;
+        } else if (BLUE_AUDIENCE.equals(name)) {
+            x = AUDIENCE_X_IN; y = BLUE_Y_IN;
+        } else if (BLUE_SCORING.equals(name)) {
+            x = SCORING_X_IN; y = BLUE_Y_IN;
+        } else {
+            return null;
+        }
+        return new double[] { toPedroX(x), toPedroY(y) };
+    }
+
+    /**
+     * Returns a Pedro-frame aim pose [x, y, headingDeg] that is {@code distanceIn}
+     * away from the named cluster along its outward face normal, facing directly
+     * into the hive (perpendicular to the hive face).
+     */
+    public static double[] clusterPerpendicularAimPosePedro(String name, double distanceIn) {
+        double[] center = clusterCenterPedro(name);
+        if (center == null) {
+            return null;
+        }
+
+        // Scoring clusters face -x (outward normal -x); audience face +x.
+        double normalX;
+        double headingDeg;
+        if (RED_SCORING.equals(name) || BLUE_SCORING.equals(name)) {
+            normalX = -1.0;
+            headingDeg = 0.0; // face +x, toward the hive
+        } else if (RED_AUDIENCE.equals(name) || BLUE_AUDIENCE.equals(name)) {
+            normalX = 1.0;
+            headingDeg = 180.0; // face -x, toward the hive
+        } else {
+            return null;
+        }
+
+        return new double[] { center[0] + normalX * distanceIn, center[1], headingDeg };
+    }
 }

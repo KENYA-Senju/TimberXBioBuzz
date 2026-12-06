@@ -46,10 +46,11 @@ public final class GoalTagVision {
 
     /**
      * Offset yaw 0 / pitch -90 / roll 0 is the SDK's "camera points straight
-     * ahead" convention.  Tune the yaw on the field if the camera is angled.
+     * ahead" convention.  This camera is mounted facing forward and tilted up
+     * 45 degrees, so pitch is -90 + 45 = -45.
      */
     private static final YawPitchRollAngles CAMERA_ORIENTATION =
-            new YawPitchRollAngles(AngleUnit.DEGREES, 0.0, -90.0, 0.0, 0);
+            new YawPitchRollAngles(AngleUnit.DEGREES, 0.0, -45.0, 0.0, 0);
 
     private static final double HIVE_PIVOT_HEIGHT_IN = BioBuzzField.HIVE_PIVOT_HEIGHT_IN;
     private static final double MAX_HIVE_TILT_RAD =
@@ -69,16 +70,21 @@ public final class GoalTagVision {
         public final String label;
         public final double rangeIn;
         public final double bearingDeg;
+        public final double xRightIn;
+        public final double yForwardIn;
         public final double rollDeg;
         public final long ageMs;
         public final int percentVisible;
 
         private GoalTarget(Alliance alliance, String label, double rangeIn, double bearingDeg,
+                           double xRightIn, double yForwardIn,
                            double rollDeg, long ageMs, int percentVisible) {
             this.alliance = alliance;
             this.label = label;
             this.rangeIn = rangeIn;
             this.bearingDeg = bearingDeg;
+            this.xRightIn = xRightIn;
+            this.yForwardIn = yForwardIn;
             this.rollDeg = rollDeg;
             this.ageMs = ageMs;
             this.percentVisible = percentVisible;
@@ -463,6 +469,8 @@ public final class GoalTagVision {
                     name,
                     cluster.ftcPose.range,
                     cluster.ftcPose.bearing,
+                    cluster.ftcPose.x,
+                    cluster.ftcPose.y,
                     cluster.ftcPose.roll,
                     ageNs / 1_000_000L,
                     cluster.percentClusterFound));
