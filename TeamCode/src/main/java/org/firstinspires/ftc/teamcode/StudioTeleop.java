@@ -116,6 +116,7 @@ private static final double RUBBER_POWER = -1.0;
     @Override
     public void init() {
         follower = Constants_New.create(hardwareMap);
+        follower.setPose(PoseFactory.degrees().of(57,9,90));
         vision = new GoalTagVision(hardwareMap, CAMERA_NAME);
 
         intakeWheel = hardwareMap.get(DcMotor.class, "intakeWheel");
@@ -147,6 +148,7 @@ private static final double RUBBER_POWER = -1.0;
         }
 
         follower.update();
+        telemetry.addData("Position: ", follower.pose());
         reportTelemetry();
     }
 

@@ -22,7 +22,7 @@ import com.qualcomm.robotcore.hardware.DcMotorEx;
 import org.firstinspires.ftc.teamcode.pedro.Constants_New;
 
 @Autonomous
-public class StudioAutoStraightFar extends OpMode {
+public class StudioAutoStraight extends OpMode {
     private Follower follower;
     // external hardware (mirrors wdmMecanum_pedro)
     private DcMotor feedToFlyWheel;
@@ -39,19 +39,22 @@ public class StudioAutoStraightFar extends OpMode {
     private static final double INTAKE_DELAY = 1.5;
     private final PoseFactory p = PoseFactory.degrees();
     // our poses
-    private final Pose start1 = p.of(57, 9, 90);
-    private final Pose start2 = p.of(67, 9, 90);
-    private final Pose park1 = p.of(10, 96, 118);
-    private final Pose park2 = p.of(11, 96, 0);
 
     private final Pose start = p.of(57, 9, 90);
-    private final Pose path1 = p.of(12.4568, 120.6926, -90);
+
+
+    private final Pose far_park = p.of(12.4568, 120.6926, -90);
+
+    private final Pose short_park =p.of(12.4568, 87.6926, -90);
     private final Pose path1Control1 = p.of(21.1857, 46.4687, 0);
 
-    public Path path1() {
-        return curve(start, path1Control1, path1).linear(start, path1);
+    public Path slant_to_far_park() {
+        return curve(start, path1Control1, far_park).linear(start, far_park);
     }
 
+    public Path slant_to_short_park(){
+        return curve(start,path1Control1, short_park).linear(start, short_park);
+    }
     private final Pose path2 = p.of(9.250, 10.50, -90);
 
     private final Pose point3 = p.of(12.4081, 95.1533, -63.5856);
@@ -90,35 +93,6 @@ public class StudioAutoStraightFar extends OpMode {
     private boolean feeding;
     private boolean shootAborted;
 
-
-
-   /* public Path path1() {
-        // Pedro's `linear` heading interpolation takes the shortest signed turn,
-        // and an exact 180° delta (90° -> -90°) resolves to -180° (clockwise).
-        // Splitting it into two 90° steps forces the turn counter-clockwise.
-        Interpolator ccwTurn = Interpolator.piecewise()
-                .until(0.5, Interpolator.linear(start.heading(), Math.toRadians(180)))
-                .until(1.0, Interpolator.linear(Math.toRadians(180), path1.heading()));
-        return curve(start, path1Control1, path1).heading(ccwTurn);
-    }*/
-
-    public Path path2(){
-        return line(path1, path2)
-                .constant(path2)
-                .with(Constants_New.foresightConfig.maxPathSpeed.at(0.25));
-    }
-    public Path path3() {
-        return curve(path2, point3Control1, point3).reverseTangent();
-    }
-
-    // A path starting in front of the up hive, turn toward parking zone, drive to parking zone then park facing into the field.
-    private Path turn() {
-        return line(start1, start2).linear(start1, start2);
-    }
-    private Path toPark() {
-        return line(start2, park1).linear(start2, park1);
-    }
-    private Path park() {return line(park1, park2).linear(park1, park2); }
     private Command shoot() {
         return Command.build()
                 .setStart(() -> {
@@ -248,8 +222,7 @@ public class StudioAutoStraightFar extends OpMode {
     // This sequence puts all three paths together in order.
     private Command autoRoutine() {
         return sequential(
-                shoot(),
-                follow(follower, path1()),
+                follow(follower, slant_to_short_park()),
                 instant(this::stopMechanisms)
         );
     }
@@ -258,9 +231,10 @@ public class StudioAutoStraightFar extends OpMode {
         // Initialize the follower and set the starting position.
         Scheduler.reset();
         follower = Constants_New.create(hardwareMap);
-        follower.setPose(start1);
+        follower.setPose(start);
         follower.update();
         // Initialize all external hardware (mirrors wdmMecanum_pedro).
+
         intakeWheel = hardwareMap.get(DcMotor.class, "intakeWheel");
         intakeWheel.setDirection(DcMotor.Direction.REVERSE);
         leftIntake = hardwareMap.get(CRServo.class, "leftIntake");
