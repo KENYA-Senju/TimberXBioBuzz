@@ -47,11 +47,11 @@ public class StudioAutoSlantShort extends OpMode {
 
     // Poses / path (as provided)
     private final PoseFactory poseFactory = PoseFactory.degrees();
-    private final Pose start = poseFactory.of(31.0969, 11.4217, 0);
-    private final Pose point1 = poseFactory.of(5.6357, 100.9314, 0);
+    private final Pose start = poseFactory.of(31.0969, 11.4217, 55);
+    private final Pose point1 = poseFactory.of(15, 94.3054, 0);
 
     public Path path1() {
-        return Paths.line(start, point1).constant(point1);
+        return Paths.line(start, point1).linear(start, point1);
     }
 
     // Runtime state for shoot() (reset every time the command starts)
@@ -167,7 +167,7 @@ public class StudioAutoSlantShort extends OpMode {
 
     private Command autoRoutine() {
         return sequential(
-                shoot(),
+
                 follow(follower, path1()),
                 instant(this::stopMechanisms)
         );

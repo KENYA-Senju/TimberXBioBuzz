@@ -13,15 +13,19 @@ import com.qualcomm.robotcore.hardware.PIDFCoefficients;
 public class FlyWheelPIDFTuner extends OpMode{
     public DcMotorEx flywheelMotor;
 
-    public double highVelocity = 1500;
-    public double lowVelocity = 900;
+    public double highVelocity = 1020.0;
+    public double lowVelocity = 950;
 
     double curTargetVelocity = highVelocity;
 
 
     double F = 0;
+    //21.0350
 
     double P = 0;
+    //345.000
+
+
 
 
     double[] stepSizes = {10.0, 1.0, 0.1, 0.001, 0.0001};

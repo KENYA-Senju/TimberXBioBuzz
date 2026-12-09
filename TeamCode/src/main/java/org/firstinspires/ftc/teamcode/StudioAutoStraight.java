@@ -21,7 +21,7 @@ import com.qualcomm.robotcore.hardware.DcMotorEx;
 
 import org.firstinspires.ftc.teamcode.pedro.Constants_New;
 
-@Autonomous
+@Autonomous(name = "StudioAutoStraight", group = "Competition-Ready")
 public class StudioAutoStraight extends OpMode {
     private Follower follower;
     // external hardware (mirrors wdmMecanum_pedro)
@@ -258,9 +258,13 @@ public class StudioAutoStraight extends OpMode {
     @Override
     public void loop() {
         follower.update();
+
+        OpModeStorage.autonomousEndPose = follower.pose();
         Scheduler.execute();
         telemetry.update();
     }
+
+    
 
     // Power intake/rubber and servos, and spin up the flywheel, for the whole routine.
     private void startMechanisms() {

@@ -9,6 +9,8 @@ import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.CRServo;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
+import com.qualcomm.robotcore.hardware.DcMotorSimple;
+import com.qualcomm.robotcore.hardware.PIDFCoefficients;
 
 import org.firstinspires.ftc.teamcode.pedro.Constants_New;
 
@@ -37,7 +39,7 @@ public class StudioTeleop extends OpMode {
     private static final long AIM_TIMEOUT_MS = 25000;
 
     // ---- Shooter / launch sequence tuning (kept in sync with wdmSlantFar) ----
-    private static final double FLYWHEEL_VELOCITY = 1100.0;
+    private static final double FLYWHEEL_VELOCITY = 1020.0;
     private static final int BALLS_TO_SHOOT = 4;
     private static final double SHOOT_VELOCITY_TOLERANCE = 10.0;
     private static final double SHOOT_FEED_POWER = -0.5;
@@ -64,6 +66,7 @@ private static final double RUBBER_POWER = -1.0;
     private double LOCK = 0.5;
 
     private boolean SPIN = false;
+    private boolean wasAPressed = false;
     private boolean wasRightBumperPressed = false;
 
     // ---- Launch mode state ----
@@ -101,6 +104,10 @@ private static final double RUBBER_POWER = -1.0;
     private String aimTagLabel = "";
     private double aimTagRangeIn = Double.NaN;
     private double aimTagBearingDeg = Double.NaN;
+    // PIDF Coefficients
+    private double P = 180.000;
+
+    private double F = 18.1579;
 
     // ---- shoot() runtime state (mirrors wdmSlantFar) ----
     private int ballLaunch;
@@ -116,6 +123,10 @@ private static final double RUBBER_POWER = -1.0;
     @Override
     public void init() {
         follower = Constants_New.create(hardwareMap);
+
+        //CHANGE THIS AFTER TESTING
+       /* follower.setPose(OpModeStorage.autonomousEndPose);*/
+
         follower.setPose(PoseFactory.degrees().of(57,9,90));
         vision = new GoalTagVision(hardwareMap, CAMERA_NAME);
 
@@ -124,13 +135,19 @@ private static final double RUBBER_POWER = -1.0;
         rightIntake = hardwareMap.get(CRServo.class, "rightIntake");
         rubber = hardwareMap.get(DcMotor.class, "rubber");
         FlyWheel = hardwareMap.get(DcMotorEx.class, "FlyWheel");
-        FlyWheel.setZeroPowerBehavior(DcMotorEx.ZeroPowerBehavior.FLOAT);
-        FlyWheel.setMode(DcMotorEx.RunMode.STOP_AND_RESET_ENCODER);
-        FlyWheel.setMode(DcMotorEx.RunMode.RUN_USING_ENCODER);
+
         feedToFlyWheel = hardwareMap.get(DcMotor.class, "Two");
         intakeWheel.setDirection(DcMotor.Direction.REVERSE);
 
         launchStatus = vision.isAvailable() ? "Ready" : "Camera unavailable: " + vision.getError();
+
+        //Flywheel PIDF Coefficients Integration
+        FlyWheel.setZeroPowerBehavior(DcMotorEx.ZeroPowerBehavior.FLOAT);
+        FlyWheel.setMode(DcMotorEx.RunMode.STOP_AND_RESET_ENCODER);
+        FlyWheel.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
+        FlyWheel.setDirection(DcMotorSimple.Direction.FORWARD);
+        PIDFCoefficients pidfCoefficients = new PIDFCoefficients(P,0,0,F);
+        FlyWheel.setPIDFCoefficients(DcMotor.RunMode.RUN_USING_ENCODER, pidfCoefficients);
     }
 
     @Override
@@ -148,7 +165,11 @@ private static final double RUBBER_POWER = -1.0;
         }
 
         follower.update();
-        telemetry.addData("Position: ", follower.pose());
+        telemetry.addLine("------------");
+        telemetry.addData("Position X: ", follower.pose().x());
+        telemetry.addData("Position Y: ", follower.pose().y());
+        telemetry.addData("Heading: ", follower.pose().heading());
+        telemetry.addLine("-----------");
         reportTelemetry();
     }
 
@@ -178,14 +199,17 @@ private static final double RUBBER_POWER = -1.0;
             rubber.setPower(0);
         }
 
-        if (gamepad1.a) {
-            if (SPIN) {
-                FlyWheel.setVelocity(0);
-                SPIN = false;
-            } else {
-                FlyWheel.setVelocity(targetFlyWheelVelocity);
-                SPIN = true;
-            }
+        // Toggle only on the rising edge: gamepad1.a stays true for the whole
+        // press, and loop() runs many times per press, so toggling on the level
+        // would flip the command every loop and end up back at velocity 0.
+//        boolean isAPressed = gamepad1.a;
+//        if (isAPressed && !wasAPressed) {
+//            SPIN = !SPIN;
+//            FlyWheel.setVelocity(SPIN ? targetFlyWheelVelocity : 0);
+//        }
+//        wasAPressed = isAPressed;
+        if(gamepad1.a) {
+            FlyWheel.setVelocity(FLYWHEEL_VELOCITY);
         }
         if (gamepad1.x) {
             intakeWheel.setPower(-1);
@@ -735,6 +759,7 @@ private static final double RUBBER_POWER = -1.0;
         telemetry.addData("LOCK", LOCK);
         telemetry.addData("Target Velocity", targetFlyWheelVelocity);
         telemetry.addData("Actual Velocity", FlyWheel.getVelocity());
+        telemetry.addData("FlyWheel SPIN (A toggle)", SPIN);
         telemetry.addData("Aim mode", aimMode ? (launchState == LaunchState.SHOOTING ? "SHOOTING" : aimStatus) : aimStatus);
 
         Pose pose = follower.pose();
