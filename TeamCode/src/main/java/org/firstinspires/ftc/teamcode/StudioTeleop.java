@@ -51,7 +51,17 @@ private static final double RUBBER_POWER = -1.0;
     private static final long STEP_TIMEOUT_MS = 5000;
     private static final long BALL_FEED_TIMEOUT_MS = 3000;
     private static final long SHOOT_TIMEOUT_MS = 20000;
+    //Optimal Shooting Positions
+    private final Pose  far_pos_left = POSES.of(16.5, 20.3, 44.45);
+    private final Pose med_pos_left = POSES.of(26.25, 19.7, 51.94);
+    private final Pose close_pos_left = POSES.of(30.0969, 11.4217, 60);
+    //Same Code Inverted
+    private final Pose  far_pos_right = POSES.of(97.5, 20.3, 135.55);
+    private final Pose med_pos_right = POSES.of(87.75, 19.7, 128.06 );
+    private final Pose close_pos_right = POSES.of(82.9031, 11.4217, 120);
 
+
+    // Configuration Hardware
 
     private DcMotor feedToFlyWheel;
     private DcMotorEx FlyWheel;
