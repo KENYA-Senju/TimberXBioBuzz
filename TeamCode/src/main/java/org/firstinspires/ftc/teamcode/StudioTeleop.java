@@ -168,7 +168,7 @@ private static final double RUBBER_POWER = -1.0;
         telemetry.addLine("------------");
         telemetry.addData("Position X: ", follower.pose().x());
         telemetry.addData("Position Y: ", follower.pose().y());
-        telemetry.addData("Heading: ", follower.pose().heading());
+        telemetry.addData("Heading: ", Math.toDegrees(follower.pose().heading()));
         telemetry.addLine("-----------");
         reportTelemetry();
     }
