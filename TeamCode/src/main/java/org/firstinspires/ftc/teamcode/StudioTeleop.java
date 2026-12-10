@@ -1,8 +1,12 @@
 package org.firstinspires.ftc.teamcode;
 
+import static com.pedropathing.ivy.Scheduler.schedule;
+
 import com.pedropathing.api.Paths;
 import com.pedropathing.api.PoseFactory;
 import com.pedropathing.follower.Follower;
+import com.pedropathing.ivy.Command;
+import com.pedropathing.ivy.Scheduler;
 import com.pedropathing.math.Pose;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
@@ -38,13 +42,12 @@ public class StudioTeleop extends OpMode {
     private static final long AIM_SETTLE_MS = 150;
     private static final long AIM_TIMEOUT_MS = 25000;
 
-    // ---- Shooter / launch sequence tuning (kept in sync with wdmSlantFar) ----
+    // ---- Shooter / launch sequence tuning (mirrors StudioAutoSlantShort) ----
     private static final double FLYWHEEL_VELOCITY = 1020.0;
     private static final int BALLS_TO_SHOOT = 4;
     private static final double SHOOT_VELOCITY_TOLERANCE = 10.0;
     private static final double SHOOT_FEED_POWER = -0.5;
-//    private static final double RUBBER_POWER = -0.5;
-private static final double RUBBER_POWER = -1.0;
+    private static final double RUBBER_POWER = -0.5;
     private static final double FLYWHEEL_DROP_THRESHOLD = 100.0;
     private static final long MIN_SPINUP_MS = 250;
     private static final int AT_SPEED_LOOPS = 5;
@@ -64,8 +67,12 @@ private static final double RUBBER_POWER = -1.0;
     // ---- Valid launch positions ----
     // The left-stick launchMode navigates to whichever of these is closest to the
     // robot.  Dedicated controls always navigate to their exact position.
-    private static final double LAUNCH_POSITION_TOLERANCE_IN = 2.0;
-    private static final double LAUNCH_HEADING_TOLERANCE_DEG = 4.0;
+    // "Start" tolerance is the lax gate for when launching is reasonable.
+    // "Target" tolerance is the tight deadband for actively driving to the dot.
+    private static final double LAUNCH_START_POSITION_TOLERANCE_IN = 3.0;
+    private static final double LAUNCH_START_HEADING_TOLERANCE_DEG = 8.0;
+    private static final double LAUNCH_TARGET_POSITION_TOLERANCE_IN = 0.5;
+    private static final double LAUNCH_TARGET_HEADING_TOLERANCE_DEG = 0.5;
 
     // AprilTag aiming is intentionally disabled until the vision pipeline is
     // tuned.  Flip this to true to put the old camera-based aim mode back into
@@ -74,17 +81,17 @@ private static final double RUBBER_POWER = -1.0;
 
     private static final ValidLaunchPosition[] VALID_LAUNCH_POSITIONS = {
             new ValidLaunchPosition("left1", POSES.of(16.9, 20.0, 44.6)),
-            new ValidLaunchPosition("left2", POSES.of(24.6, 11.71, 53.82)),
-            new ValidLaunchPosition("left3", POSES.of(20.1, 23.7, 39.7)),
-            new ValidLaunchPosition("right1", POSES.of(99.5, 16.16, 131.88)),
-            new ValidLaunchPosition("right2", POSES.of(87.9, 11.98, 120.03)),
-            new ValidLaunchPosition("right3", POSES.of(103.59, 22.57, 136.89)),
+            new ValidLaunchPosition("left2", POSES.of(24.6, 13, 53.82)),
+            new ValidLaunchPosition("left3", POSES.of(20.1, 24, 39.7)),
+            new ValidLaunchPosition("right1", POSES.of(99.5, 16, 131.88)),
+            new ValidLaunchPosition("right2", POSES.of(85.38, 13, 120.03)),
+            new ValidLaunchPosition("right3", POSES.of(103.59, 22.5, 136.89)),
             new ValidLaunchPosition("invRight1", POSES.of(36.54, 123.26, 308.84)),
-            new ValidLaunchPosition("invRight2", POSES.of(50.4, 131.47, 299.37)),
+            new ValidLaunchPosition("invRight2", POSES.of(14.08, 113.22, 320.16)),
             new ValidLaunchPosition("invLeft1", POSES.of(109.32, 114.06, 212.04)),
-            new ValidLaunchPosition("invLeft2", POSES.of(101.67, 116.41, 215.38)),
+            new ValidLaunchPosition("invLeft2", POSES.of(96.99, 113.15, 216.1)),
             new ValidLaunchPosition("invLeft3", POSES.of(109.36, 105.89, 207.51)),
-            new ValidLaunchPosition("invRight3", POSES.of(62.87, 123.57, 286.23)),
+            new ValidLaunchPosition("invRight3", POSES.of(27.00, 128.75, 309.77)),
     };
 
     private static final class ValidLaunchPosition {
@@ -131,13 +138,14 @@ private static final double RUBBER_POWER = -1.0;
     private String launchStatus = "Idle";
     private ValidLaunchPosition activeLaunchPosition;
     private ValidLaunchPosition dedicatedLaunchPosition;
+    // The Ivy-based shoot command scheduled by the launch sequence, if any.
+    private Command launchSequenceCommand;
     // Prevents a completed launch from immediately restarting while the button
     // is still held.  Cleared when every launch trigger is released.
     private boolean suppressLaunchUntilRelease = false;
     private long navigationStartMs;
     private long arrivalStartMs;
     private long settledSinceMs;
-    private long shootStartMs;
     private boolean hasVisionPose = false;
     private boolean poseCorrectedThisLoop = false;
 
@@ -161,19 +169,22 @@ private static final double RUBBER_POWER = -1.0;
 
     private double F = 18.1579;
 
-    // ---- shoot() runtime state (mirrors wdmSlantFar) ----
+    // ---- shoot() runtime state (mirrors StudioAutoSlantShort) ----
     private int ballLaunch;
     private int atSpeedCount;
+    private long shootStartMs;
     private long stepStartMs;
     private long feedStartMs;
     private double peakVelocity;
     private boolean feeding;
+    private boolean shootAborted;
 
     /**
      * This function is executed when this Op Mode is selected from the Driver Station.
      */
     @Override
     public void init() {
+        Scheduler.reset();
         follower = Constants_New.create(hardwareMap);
 
         //CHANGE THIS AFTER TESTING
@@ -231,6 +242,7 @@ private static final double RUBBER_POWER = -1.0;
         }
 
         follower.update();
+        Scheduler.execute();
         telemetry.addLine("------------");
         telemetry.addData("Position X: ", follower.pose().x());
         telemetry.addData("Position Y: ", follower.pose().y());
@@ -395,6 +407,7 @@ private static final double RUBBER_POWER = -1.0;
     private void beginLaunchMode(ValidLaunchPosition dedicated) {
         long now = System.currentTimeMillis();
 
+        cancelLaunchSequenceCommand();
         launchMode = true;
         aimMode = false;
         launchState = LaunchState.NAVIGATING;
@@ -410,14 +423,10 @@ private static final double RUBBER_POWER = -1.0;
 
         stopMechanisms();
         follower.stop();
+        intakeWheel.setPower(-1);
     }
 
     private void updateLaunchMode() {
-        if (launchState == LaunchState.SHOOTING) {
-            updateLaunchSequence();
-            return;
-        }
-
         Pose current = follower.pose();
 
         if (activeLaunchPosition == null) {
@@ -428,34 +437,79 @@ private static final double RUBBER_POWER = -1.0;
             return;
         }
 
-        if (isWithinLaunchTolerance(current, activeLaunchPosition)) {
-            follower.stop();
-            beginLaunchSequence(activeLaunchPosition);
-            return;
-        }
+        // Keep adjusting toward the exact target even while shooting.
+        driveTowardPose(activeLaunchPosition.pose);
 
-        // Only start a new path when the previous one is finished.  Calling
-        // follow() every loop would constantly reset the path.
-        if (!follower.following()) {
-            follower.follow(Paths.line(current, activeLaunchPosition.pose)
-                    .linear(current, activeLaunchPosition.pose));
+        if (launchState == LaunchState.SHOOTING) {
+            return;
         }
 
         double distance = Math.hypot(
                 current.x() - activeLaunchPosition.pose.x(),
                 current.y() - activeLaunchPosition.pose.y());
-        launchStatus = String.format("Launch: %s (%.1f in away)",
-                activeLaunchPosition.name, distance);
+        double headingError = Math.abs(normalizeDegrees(
+                Math.toDegrees(current.heading() - activeLaunchPosition.pose.heading())));
+
+        boolean posOk = distance <= LAUNCH_START_POSITION_TOLERANCE_IN;
+        boolean headingOk = headingError <= LAUNCH_START_HEADING_TOLERANCE_DEG;
+        if (posOk && headingOk) {
+            beginLaunchSequence(activeLaunchPosition);
+            return;
+        }
+
+        launchStatus = String.format("Launch: %s (%.1f in, %.1f deg away)",
+                activeLaunchPosition.name, distance, headingError);
     }
 
-    private static boolean isWithinLaunchTolerance(Pose current, ValidLaunchPosition target) {
+    /** Robot-centric manual drive toward a field pose (position + heading). */
+    private void driveTowardPose(Pose target) {
+        Pose current = follower.pose();
+        double dx = target.x() - current.x();
+        double dy = target.y() - current.y();
+        double distance = Math.hypot(dx, dy);
+
+        double heading = current.heading();
+        double forwardField = dx;
+        double strafeField = dy;
+        // Rotate field error into the robot frame.
+        double forward = forwardField * Math.cos(heading) + strafeField * Math.sin(heading);
+        double strafe = -forwardField * Math.sin(heading) + strafeField * Math.cos(heading);
+
+        if (distance > 1e-6) {
+            double speed = clamp(distance * 0.04, 0.12, 0.45);
+            forward = (forward / distance) * speed;
+            strafe = (strafe / distance) * speed;
+        } else {
+            forward = 0;
+            strafe = 0;
+        }
+
+        double headingError = normalizeDegrees(Math.toDegrees(target.heading() - current.heading()));
+        double turn = clamp(headingError * 0.02, -0.25, 0.25);
+
+        // Tight target deadband: keep trying to hit the position on the dot.
+        if (distance <= LAUNCH_TARGET_POSITION_TOLERANCE_IN) {
+            forward = 0;
+            strafe = 0;
+        }
+        if (Math.abs(headingError) <= LAUNCH_TARGET_HEADING_TOLERANCE_DEG) {
+            turn = 0;
+        } else {
+            // Ensure enough authority to overcome static friction near tolerance.
+            turn = Math.copySign(Math.max(Math.abs(turn), 0.08), turn);
+        }
+
+        follower.manual(forward, strafe, turn);
+    }
+
+    private static boolean isWithinLaunchStartTolerance(Pose current, ValidLaunchPosition target) {
         double positionError = Math.hypot(
                 current.x() - target.pose.x(),
                 current.y() - target.pose.y());
         double headingError = Math.abs(normalizeDegrees(
                 Math.toDegrees(current.heading() - target.pose.heading())));
-        return positionError <= LAUNCH_POSITION_TOLERANCE_IN
-                && headingError <= LAUNCH_HEADING_TOLERANCE_DEG;
+        return positionError <= LAUNCH_START_POSITION_TOLERANCE_IN
+                && headingError <= LAUNCH_START_HEADING_TOLERANCE_DEG;
     }
 
     /** Closest valid position by field-plane distance to the robot. */
@@ -553,8 +607,8 @@ private static final double RUBBER_POWER = -1.0;
     private void updateAimMode() {
         long now = System.currentTimeMillis();
 
+        // Once the Ivy-based shoot command is running, it drives the sequence.
         if (launchState == LaunchState.SHOOTING) {
-            updateLaunchSequence();
             return;
         }
 
@@ -788,30 +842,21 @@ private static final double RUBBER_POWER = -1.0;
      * robot holds the valid position it was given while shooting.
      */
     private void beginLaunchSequence(ValidLaunchPosition position) {
-        long now = System.currentTimeMillis();
-
         launchState = LaunchState.SHOOTING;
         launchTarget = null;
-        shootStartMs = now;
-        stepStartMs = now;
-        feedStartMs = 0;
-        ballLaunch = 0;
-        atSpeedCount = 0;
-        peakVelocity = 0;
-        feeding = false;
         launchStatus = "Launching at " + position.name;
 
-        follower.stop();
-        follower.hold(position.pose);
-
-        // Match the old sequence: intakes off, feed gate closed, and rubber off
-        // while the flywheel spins up.
-        intakeWheel.setPower(0);
+        // Keep intake running during the launch sequence; gate/feed stay off
+        // while the flywheel spins up. Drive adjustment continues in updateLaunchMode().
+        intakeWheel.setPower(-1);
         leftIntake.setPower(0);
         rightIntake.setPower(0);
         rubber.setPower(0);
         feedToFlyWheel.setPower(0);
-        FlyWheel.setVelocity(FLYWHEEL_VELOCITY);
+
+        // Run the Ivy-based launch sequence (mirrors StudioAutoSlantShort's shoot()).
+        launchSequenceCommand = shoot();
+        schedule(launchSequenceCommand);
     }
 
     /**
@@ -837,122 +882,148 @@ private static final double RUBBER_POWER = -1.0;
     }
 
     private void beginShooting(GoalTagVision.GoalTarget target) {
-        long now = System.currentTimeMillis();
-
         launchState = LaunchState.SHOOTING;
         launchTarget = target;
-        shootStartMs = now;
-        stepStartMs = now;
-        feedStartMs = 0;
-        ballLaunch = 0;
-        atSpeedCount = 0;
-        peakVelocity = 0;
-        feeding = false;
         launchStatus = "Shooting at " + target.label + " (" + target.percentVisible + "%)";
         aimStatus = launchStatus;
 
-        // Hold the computed aim pose while shooting.
-        Pose desired = computeDesiredAimPose();
-        Pose holdPose = desired != null ? desired : follower.pose();
+        // Stop drive motors while shooting (avoid Pedro hold() RUN_TO_POSITION mode).
         follower.stop();
-        follower.hold(holdPose);
 
-        // Match wdmSlantFar: intakes off, feed gate closed, rubber off while the
-        // flywheel spins up.  Without this the manual LOCK power would keep
-        // pushing a ball into the launcher before it is at speed.
-        intakeWheel.setPower(0);
+        // Keep intake running during the launch sequence; gate/feed stay off
+        // while the flywheel spins up.
+        intakeWheel.setPower(-1);
         leftIntake.setPower(0);
         rightIntake.setPower(0);
         rubber.setPower(0);
         feedToFlyWheel.setPower(0);
-        FlyWheel.setVelocity(FLYWHEEL_VELOCITY);
+
+        // Run the Ivy-based launch sequence (mirrors StudioAutoSlantShort's shoot()).
+        launchSequenceCommand = shoot();
+        schedule(launchSequenceCommand);
     }
 
-    private void updateLaunchSequence() {
-        long now = System.currentTimeMillis();
+    private Command shoot() {
+        return Command.build()
+                .setStart(() -> {
+                    long now = System.currentTimeMillis();
 
-        // Losing sight of the goal does not abort the launch: the HIVE can tip,
-        // and the camera can be briefly blocked, while Pedro keeps holding the
-        // pose that was verified when the button was pressed.
+                    ballLaunch = 0;
+                    atSpeedCount = 0;
+                    shootStartMs = now;
+                    stepStartMs = now;
+                    feedStartMs = 0;
+                    peakVelocity = 0;
+                    feeding = false;
+                    shootAborted = false;
 
-        // Overall timeout: stop launching and give control back to the driver.
-        if (now - shootStartMs >= SHOOT_TIMEOUT_MS) {
-            cancelLaunchMode("overall timeout");
-            return;
-        }
+                    // Keep rubber running continuously through the whole launch sequence.
+                    rubber.setPower(RUBBER_POWER);
+                    FlyWheel.setVelocity(FLYWHEEL_VELOCITY);
+                })
+                .setExecute(() -> {
+                    long now = System.currentTimeMillis();
 
-        // Any single step taking too long: stop launching.
-        if (now - stepStartMs >= STEP_TIMEOUT_MS) {
-            cancelLaunchMode("step timeout");
-            return;
-        }
+                    if (now - shootStartMs >= SHOOT_TIMEOUT_MS) {
+                        abortProgram();
+                        return;
+                    }
 
-        double velocity = FlyWheel.getVelocity();
+                    if (now - stepStartMs >= STEP_TIMEOUT_MS) {
+                        abortProgram();
+                        return;
+                    }
 
-        // Step 1: spin up / spin back up.
-        if (!feeding) {
-            FlyWheel.setVelocity(FLYWHEEL_VELOCITY);
+                    double velocity = FlyWheel.getVelocity();
 
-            boolean inRange =
-                    velocity >= FLYWHEEL_VELOCITY - SHOOT_VELOCITY_TOLERANCE
-                            && velocity <= FLYWHEEL_VELOCITY + SHOOT_VELOCITY_TOLERANCE;
+                    telemetry.addData("Balls launched", ballLaunch);
+                    telemetry.addData("Feeding", feeding);
 
-            // Ignore startup noise right after the motor is commanded.
-            boolean minSpinupElapsed = (now - stepStartMs) >= MIN_SPINUP_MS;
+                    if (!feeding) {
+                        FlyWheel.setVelocity(FLYWHEEL_VELOCITY);
+                        rubber.setPower(RUBBER_POWER);
 
-            // Require several consecutive good samples, not just one.
-            if (inRange && minSpinupElapsed) {
-                atSpeedCount++;
-            } else {
-                atSpeedCount = 0;
-            }
+                        boolean inRange =
+                                velocity >= FLYWHEEL_VELOCITY - SHOOT_VELOCITY_TOLERANCE
+                                        && velocity <= FLYWHEEL_VELOCITY + SHOOT_VELOCITY_TOLERANCE;
 
-            if (atSpeedCount >= AT_SPEED_LOOPS) {
-                // Step 2 starts now.
-                feeding = true;
-                feedStartMs = now;
-                stepStartMs = now;
-                peakVelocity = velocity;
-                atSpeedCount = 0;
+                        // Ignore startup noise right after the motor is commanded.
+                        boolean minSpinupElapsed = (now - stepStartMs) >= MIN_SPINUP_MS;
 
-                feedToFlyWheel.setPower(SHOOT_FEED_POWER);
-                rubber.setPower(RUBBER_POWER);
-                launchStatus = "Feeding ball " + (ballLaunch + 1);
-            }
-            return;
-        }
+                        // Require several consecutive good samples, not just one.
+                        if (inRange && minSpinupElapsed) {
+                            atSpeedCount++;
+                        } else {
+                            atSpeedCount = 0;
+                        }
 
-        // Step 2: watch for the sudden velocity drop.
-        if (velocity > peakVelocity) {
-            peakVelocity = velocity;
-        }
+                        telemetry.addData("Flywheel Velocity", velocity);
+                        telemetry.addData("At-speed loops", atSpeedCount);
 
-        boolean ballLeft =
-                (peakVelocity - velocity) >= FLYWHEEL_DROP_THRESHOLD;
+                        if (atSpeedCount >= AT_SPEED_LOOPS) {
+                            // Step 2 starts now.
+                            feeding = true;
+                            feedStartMs = now;
+                            stepStartMs = now;
+                            peakVelocity = velocity;
+                            atSpeedCount = 0;
 
-        // Soft fallback: skip this ball and start the next loop.
-        boolean ballTimedOut =
-                (now - feedStartMs) >= BALL_FEED_TIMEOUT_MS;
+                            feedToFlyWheel.setPower(SHOOT_FEED_POWER);
+                            rubber.setPower(RUBBER_POWER);
+                            launchStatus = "Feeding ball " + (ballLaunch + 1);
+                        }
+                        return;
+                    }
 
-        if (ballLeft || ballTimedOut) {
-            ballLaunch++;
-            feeding = false;
-            stopShootingMotors();
+                    if (velocity > peakVelocity) {
+                        peakVelocity = velocity;
+                    }
 
-            // Next execute() starts step 1 again.
-            stepStartMs = now;
-            atSpeedCount = 0;
-            launchStatus = "Launched " + ballLaunch + " / " + BALLS_TO_SHOOT;
+                    boolean ballLeft =
+                            (peakVelocity - velocity) >= FLYWHEEL_DROP_THRESHOLD;
 
-            if (ballLaunch >= BALLS_TO_SHOOT) {
-                finishLaunchMode("complete");
-            }
-        }
+                    // Soft fallback: skip this ball and start the next loop.
+                    boolean ballTimedOut =
+                            (now - feedStartMs) >= BALL_FEED_TIMEOUT_MS;
+
+                    if (ballLeft || ballTimedOut) {
+                        ballLaunch++;
+                        feeding = false;
+                        stopFeedGate();
+                        rubber.setPower(RUBBER_POWER);
+
+                        // Next execute() starts step 1 again.
+                        stepStartMs = now;
+                        atSpeedCount = 0;
+                        launchStatus = "Launched " + ballLaunch + " / " + BALLS_TO_SHOOT;
+                    }
+                })
+                .setDone(() -> ballLaunch >= BALLS_TO_SHOOT || shootAborted)
+                .setEnd(endCondition -> {
+                    stopFeedGate();
+                    // End the StudioTeleop launch mode once the sequence
+                    // finishes (the manual sequence used to call
+                    // finishLaunchMode/cancelLaunchMode here).  If the
+                    // launch mode was already canceled, the cancel/finish
+                    // path owns the cleanup.
+                    if (launchMode && launchState == LaunchState.SHOOTING) {
+                        if (ballLaunch >= BALLS_TO_SHOOT) {
+                            finishLaunchMode("complete");
+                        } else if (shootAborted) {
+                            cancelLaunchMode("shoot aborted");
+                        }
+                    }
+                });
     }
 
-    private void stopShootingMotors() {
+    private void abortProgram() {
+        shootAborted = true;
+        stopMechanisms();
+        requestOpModeStop();
+    }
+
+    private void stopFeedGate() {
         feedToFlyWheel.setPower(0);
-        rubber.setPower(0);
     }
 
     private void stopMechanisms() {
@@ -960,11 +1031,20 @@ private static final double RUBBER_POWER = -1.0;
         rubber.setPower(0);
         leftIntake.setPower(0);
         rightIntake.setPower(0);
-        FlyWheel.setVelocity(0);
+
         feedToFlyWheel.setPower(0);
     }
 
+    /** Stops the scheduled Ivy launch-sequence command, if it is still running. */
+    private void cancelLaunchSequenceCommand() {
+        if (launchSequenceCommand != null && launchSequenceCommand.isScheduled()) {
+            launchSequenceCommand.cancel();
+        }
+        launchSequenceCommand = null;
+    }
+
     private void cancelLaunchMode(String reason) {
+        cancelLaunchSequenceCommand();
         launchMode = false;
         aimMode = false;
         launchState = LaunchState.IDLE;
@@ -981,6 +1061,7 @@ private static final double RUBBER_POWER = -1.0;
     }
 
     private void finishLaunchMode(String reason) {
+        cancelLaunchSequenceCommand();
         launchMode = false;
         aimMode = false;
         launchState = LaunchState.IDLE;
@@ -1019,6 +1100,9 @@ private static final double RUBBER_POWER = -1.0;
         telemetry.addData("Aim mode", aimMode ? (launchState == LaunchState.SHOOTING ? "SHOOTING" : aimStatus) : aimStatus);
         telemetry.addData("Launch mode", launchMode ? launchState : "off");
         telemetry.addData("Launch status", launchStatus);
+        if (launchMode && launchState == LaunchState.NAVIGATING && activeLaunchPosition != null) {
+            telemetry.addData("Driving to position", activeLaunchPosition.name);
+        }
 
         Pose pose = follower.pose();
         telemetry.addData("Pedro pose", "%.1f, %.1f, %.1f",
@@ -1030,9 +1114,21 @@ private static final double RUBBER_POWER = -1.0;
                     activeLaunchPosition.pose.x(),
                     activeLaunchPosition.pose.y(),
                     Math.toDegrees(activeLaunchPosition.pose.heading()));
-            telemetry.addData("Distance to launch pos", "%.1f in", Math.hypot(
+            double distanceToLaunchPos = Math.hypot(
                     pose.x() - activeLaunchPosition.pose.x(),
-                    pose.y() - activeLaunchPosition.pose.y()));
+                    pose.y() - activeLaunchPosition.pose.y());
+            double headingErrorToLaunchPos = Math.abs(normalizeDegrees(
+                    Math.toDegrees(pose.heading() - activeLaunchPosition.pose.heading())));
+            telemetry.addData("Distance to launch pos", "%.2f in", distanceToLaunchPos);
+            telemetry.addData("Heading err to launch pos", "%.2f deg", headingErrorToLaunchPos);
+            boolean posStartOk = distanceToLaunchPos <= LAUNCH_START_POSITION_TOLERANCE_IN;
+            boolean headingStartOk = headingErrorToLaunchPos <= LAUNCH_START_HEADING_TOLERANCE_DEG;
+            telemetry.addData("Within launch start", "%s (pos=%s hdg=%s, pos<=%.1f, hdg<=%.1f)",
+                    posStartOk && headingStartOk,
+                    posStartOk,
+                    headingStartOk,
+                    LAUNCH_START_POSITION_TOLERANCE_IN,
+                    LAUNCH_START_HEADING_TOLERANCE_DEG);
         }
 
         if (launchMode) {
