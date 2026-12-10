@@ -18,10 +18,10 @@ import org.firstinspires.ftc.teamcode.pedro.Constants_New;
 public class StudioTeleop extends OpMode {
     private static final String CAMERA_NAME = "webcam 1";
 
-    // ---- AprilTag aim/navigation (hold stick buttons) ----
-    // AprilTag gives absolute field pose; Pinpoint/Pedro odometry tracks between tags.
-    // Left stick:  nav to 54" from hive/tag, perpendicular to hive face, then shoot.
-    // Right stick: nav to 54" from hive/tag, facing the tag (can shoot from the side), then shoot.
+    // ---- Launch controls (hold) ----
+    // Left stick: navigate to the closest valid launch position, then shoot.
+    // Left bumper + A/B/X/Y or d-pad: navigate to that exact valid position, then shoot.
+    // Right stick: legacy AprilTag aim mode, only active when USE_APRILTAG is true.
     private static final PoseFactory POSES = PoseFactory.degrees();
 
     private static final long GOAL_TAG_MAX_AGE_MS = 500;
@@ -52,13 +52,50 @@ private static final double RUBBER_POWER = -1.0;
     private static final long BALL_FEED_TIMEOUT_MS = 3000;
     private static final long SHOOT_TIMEOUT_MS = 20000;
     //Optimal Shooting Positions
+    private final Pose slant_start = POSES.of(25.13,11.41,54.1);
     private final Pose  far_pos_left = POSES.of(16.5, 20.3, 44.45);
     private final Pose med_pos_left = POSES.of(26.25, 19.7, 51.94);
     private final Pose close_pos_left = POSES.of(30.0969, 11.4217, 60);
     //Same Code Inverted
     private final Pose  far_pos_right = POSES.of(97.5, 20.3, 135.55);
     private final Pose med_pos_right = POSES.of(87.75, 19.7, 128.06 );
-    private final Pose close_pos_right = POSES.of(82.9031, 11.4217, 120);
+    private final Pose close_pos_right = POSES.of(82.9031, 12.7, 120.7);
+
+    // ---- Valid launch positions ----
+    // The left-stick launchMode navigates to whichever of these is closest to the
+    // robot.  Dedicated controls always navigate to their exact position.
+    private static final double LAUNCH_POSITION_TOLERANCE_IN = 2.0;
+    private static final double LAUNCH_HEADING_TOLERANCE_DEG = 4.0;
+
+    // AprilTag aiming is intentionally disabled until the vision pipeline is
+    // tuned.  Flip this to true to put the old camera-based aim mode back into
+    // the control flow; launchMode itself never uses the camera.
+    private static final boolean USE_APRILTAG = false;
+
+    private static final ValidLaunchPosition[] VALID_LAUNCH_POSITIONS = {
+            new ValidLaunchPosition("left1", POSES.of(16.9, 20.0, 44.6)),
+            new ValidLaunchPosition("left2", POSES.of(24.6, 11.71, 53.82)),
+            new ValidLaunchPosition("left3", POSES.of(20.1, 23.7, 39.7)),
+            new ValidLaunchPosition("right1", POSES.of(99.5, 16.16, 131.88)),
+            new ValidLaunchPosition("right2", POSES.of(87.9, 11.98, 120.03)),
+            new ValidLaunchPosition("right3", POSES.of(103.59, 22.57, 136.89)),
+            new ValidLaunchPosition("invRight1", POSES.of(36.54, 123.26, 308.84)),
+            new ValidLaunchPosition("invRight2", POSES.of(50.4, 131.47, 299.37)),
+            new ValidLaunchPosition("invLeft1", POSES.of(109.32, 114.06, 212.04)),
+            new ValidLaunchPosition("invLeft2", POSES.of(101.67, 116.41, 215.38)),
+            new ValidLaunchPosition("invLeft3", POSES.of(109.36, 105.89, 207.51)),
+            new ValidLaunchPosition("invRight3", POSES.of(62.87, 123.57, 286.23)),
+    };
+
+    private static final class ValidLaunchPosition {
+        final String name;
+        final Pose pose;
+
+        ValidLaunchPosition(String name, Pose pose) {
+            this.name = name;
+            this.pose = pose;
+        }
+    }
 
 
     // Configuration Hardware
@@ -92,6 +129,11 @@ private static final double RUBBER_POWER = -1.0;
     private boolean wasLaunchButtonPressed = false;
     private GoalTagVision.GoalTarget launchTarget;
     private String launchStatus = "Idle";
+    private ValidLaunchPosition activeLaunchPosition;
+    private ValidLaunchPosition dedicatedLaunchPosition;
+    // Prevents a completed launch from immediately restarting while the button
+    // is still held.  Cleared when every launch trigger is released.
+    private boolean suppressLaunchUntilRelease = false;
     private long navigationStartMs;
     private long arrivalStartMs;
     private long settledSinceMs;
@@ -138,7 +180,12 @@ private static final double RUBBER_POWER = -1.0;
        /* follower.setPose(OpModeStorage.autonomousEndPose);*/
 
         follower.setPose(PoseFactory.degrees().of(57,9,90));
-        vision = new GoalTagVision(hardwareMap, CAMERA_NAME);
+
+        if (USE_APRILTAG) {
+            vision = new GoalTagVision(hardwareMap, CAMERA_NAME);
+        } else {
+            vision = null;
+        }
 
         intakeWheel = hardwareMap.get(DcMotor.class, "intakeWheel");
         leftIntake = hardwareMap.get(CRServo.class, "leftIntake");
@@ -149,7 +196,11 @@ private static final double RUBBER_POWER = -1.0;
         feedToFlyWheel = hardwareMap.get(DcMotor.class, "Two");
         intakeWheel.setDirection(DcMotor.Direction.REVERSE);
 
-        launchStatus = vision.isAvailable() ? "Ready" : "Camera unavailable: " + vision.getError();
+        if (USE_APRILTAG) {
+            launchStatus = vision.isAvailable() ? "Ready" : "Camera unavailable: " + vision.getError();
+        } else {
+            launchStatus = "Ready (AprilTag disabled)";
+        }
 
         //Flywheel PIDF Coefficients Integration
         FlyWheel.setZeroPowerBehavior(DcMotorEx.ZeroPowerBehavior.FLOAT);
@@ -163,15 +214,20 @@ private static final double RUBBER_POWER = -1.0;
     @Override
     public void loop() {
         handleLaunchButton();
-        handleAimButton();
 
-        if (aimMode) {
-            // Only perpendicular mode uses absolute field localization.
-            // Face-tag mode is purely camera range/bearing based (no field-pose correction).
-            poseCorrectedThisLoop = aimPerpendicular && relocalizeFromVision();
-            updateAimMode();
+        if (launchMode) {
+            updateLaunchMode();
         } else {
-            runManualControl();
+            handleAimButton();
+
+            if (aimMode) {
+                // Only perpendicular mode uses absolute field localization.
+                // Face-tag mode is purely camera range/bearing based (no field-pose correction).
+                poseCorrectedThisLoop = aimPerpendicular && relocalizeFromVision();
+                updateAimMode();
+            } else {
+                runManualControl();
+            }
         }
 
         follower.update();
@@ -246,10 +302,21 @@ private static final double RUBBER_POWER = -1.0;
         wasRightBumperPressed = isRightBumperPressed;
     }
 
+    /**
+     * Left stick starts a launch at the closest valid position.  Left bumper
+     * plus a face/d-pad button starts a launch at that exact position.  Both are
+     * held controls: releasing them exits launch mode.
+     */
     private void handleLaunchButton() {
-        boolean pressed = gamepad1.left_stick_button;
+        ValidLaunchPosition dedicated = getDedicatedLaunchPosition();
+        boolean launchHeld = gamepad1.left_stick_button || dedicated != null;
 
-        if (!pressed) {
+        if (!launchHeld) {
+            if (launchMode) {
+                cancelLaunchMode("button released");
+            }
+            dedicatedLaunchPosition = null;
+            suppressLaunchUntilRelease = false;
             wasLaunchButtonPressed = false;
             if (aimMode && aimPerpendicular) {
                 cancelAimMode("button released");
@@ -257,22 +324,163 @@ private static final double RUBBER_POWER = -1.0;
             return;
         }
 
-        if (aimMode || wasLaunchButtonPressed) {
+        // A completed launch must not restart just because the button is still
+        // down.  Wait for the driver to release everything first.
+        if (suppressLaunchUntilRelease) {
             return;
         }
 
+        if (launchMode) {
+            // Dedicated controls retarget an active launch immediately.
+            if (dedicated != null && dedicated != dedicatedLaunchPosition) {
+                beginLaunchMode(dedicated);
+            } else if (dedicated == null && dedicatedLaunchPosition != null) {
+                // Dedicated control released while the stick is still held:
+                // fall back to the closest-position behavior.
+                beginLaunchMode(null);
+            }
+            return;
+        }
+
+        if (aimMode) {
+            return;
+        }
+
+        beginLaunchMode(dedicated);
         wasLaunchButtonPressed = true;
+    }
 
-        if (vision == null || !vision.isAvailable()) {
-            aimStatus = "Camera unavailable";
+    /**
+     * Returns the valid position selected by the left-bumper control chord, or
+     * null when no dedicated control is held.  Positions without a chord in the
+     * table are reachable only through the left-stick closest-position launch.
+     */
+    private ValidLaunchPosition getDedicatedLaunchPosition() {
+        if (!gamepad1.left_bumper) {
+            return null;
+        }
+        if (gamepad1.a) {
+            return findValidLaunchPosition("left1");
+        }
+        if (gamepad1.b) {
+            return findValidLaunchPosition("left2");
+        }
+        if (gamepad1.x) {
+            return findValidLaunchPosition("right1");
+        }
+        if (gamepad1.y) {
+            return findValidLaunchPosition("right2");
+        }
+        if (gamepad1.dpad_left) {
+            return findValidLaunchPosition("invRight1");
+        }
+        if (gamepad1.dpad_up) {
+            return findValidLaunchPosition("invRight2");
+        }
+        if (gamepad1.dpad_right) {
+            return findValidLaunchPosition("invLeft1");
+        }
+        return null;
+    }
+
+    private static ValidLaunchPosition findValidLaunchPosition(String name) {
+        for (ValidLaunchPosition position : VALID_LAUNCH_POSITIONS) {
+            if (position.name.equals(name)) {
+                return position;
+            }
+        }
+        return null;
+    }
+
+    private void beginLaunchMode(ValidLaunchPosition dedicated) {
+        long now = System.currentTimeMillis();
+
+        launchMode = true;
+        aimMode = false;
+        launchState = LaunchState.NAVIGATING;
+        dedicatedLaunchPosition = dedicated;
+        activeLaunchPosition = dedicated != null
+                ? dedicated
+                : findClosestValidPosition(follower.pose());
+        launchStatus = activeLaunchPosition == null
+                ? "No valid launch position"
+                : "Launch: navigating to " + activeLaunchPosition.name;
+        navigationStartMs = now;
+        launchTarget = null;
+
+        stopMechanisms();
+        follower.stop();
+    }
+
+    private void updateLaunchMode() {
+        if (launchState == LaunchState.SHOOTING) {
+            updateLaunchSequence();
             return;
         }
 
-        // Left stick: perpendicular to hive, 54" away.
-        beginAimMode(true);
+        Pose current = follower.pose();
+
+        if (activeLaunchPosition == null) {
+            activeLaunchPosition = findClosestValidPosition(current);
+        }
+        if (activeLaunchPosition == null) {
+            cancelLaunchMode("no valid positions");
+            return;
+        }
+
+        if (isWithinLaunchTolerance(current, activeLaunchPosition)) {
+            follower.stop();
+            beginLaunchSequence(activeLaunchPosition);
+            return;
+        }
+
+        // Only start a new path when the previous one is finished.  Calling
+        // follow() every loop would constantly reset the path.
+        if (!follower.following()) {
+            follower.follow(Paths.line(current, activeLaunchPosition.pose)
+                    .linear(current, activeLaunchPosition.pose));
+        }
+
+        double distance = Math.hypot(
+                current.x() - activeLaunchPosition.pose.x(),
+                current.y() - activeLaunchPosition.pose.y());
+        launchStatus = String.format("Launch: %s (%.1f in away)",
+                activeLaunchPosition.name, distance);
+    }
+
+    private static boolean isWithinLaunchTolerance(Pose current, ValidLaunchPosition target) {
+        double positionError = Math.hypot(
+                current.x() - target.pose.x(),
+                current.y() - target.pose.y());
+        double headingError = Math.abs(normalizeDegrees(
+                Math.toDegrees(current.heading() - target.pose.heading())));
+        return positionError <= LAUNCH_POSITION_TOLERANCE_IN
+                && headingError <= LAUNCH_HEADING_TOLERANCE_DEG;
+    }
+
+    /** Closest valid position by field-plane distance to the robot. */
+    private static ValidLaunchPosition findClosestValidPosition(Pose current) {
+        ValidLaunchPosition closest = null;
+        double closestDistance = Double.POSITIVE_INFINITY;
+
+        for (ValidLaunchPosition candidate : VALID_LAUNCH_POSITIONS) {
+            double distance = Math.hypot(
+                    candidate.pose.x() - current.x(),
+                    candidate.pose.y() - current.y());
+            if (distance < closestDistance) {
+                closestDistance = distance;
+                closest = candidate;
+            }
+        }
+        return closest;
     }
 
     private void handleAimButton() {
+        if (!USE_APRILTAG) {
+            wasAimButtonPressed = false;
+            return;
+        }
+
         boolean pressed = gamepad1.right_stick_button;
 
         if (!pressed) {
@@ -572,7 +780,39 @@ private static final double RUBBER_POWER = -1.0;
         return true;
     }
 
-    // (old fixed-pose navigation removed; left/right stick now use AprilTag aim modes)
+    // (left stick now launches from the closest valid position; right stick runs
+    // the legacy AprilTag aim mode when USE_APRILTAG is enabled)
+
+    /**
+     * Starts the existing launch sequence with no AprilTag/vision gating.  The
+     * robot holds the valid position it was given while shooting.
+     */
+    private void beginLaunchSequence(ValidLaunchPosition position) {
+        long now = System.currentTimeMillis();
+
+        launchState = LaunchState.SHOOTING;
+        launchTarget = null;
+        shootStartMs = now;
+        stepStartMs = now;
+        feedStartMs = 0;
+        ballLaunch = 0;
+        atSpeedCount = 0;
+        peakVelocity = 0;
+        feeding = false;
+        launchStatus = "Launching at " + position.name;
+
+        follower.stop();
+        follower.hold(position.pose);
+
+        // Match the old sequence: intakes off, feed gate closed, and rubber off
+        // while the flywheel spins up.
+        intakeWheel.setPower(0);
+        leftIntake.setPower(0);
+        rightIntake.setPower(0);
+        rubber.setPower(0);
+        feedToFlyWheel.setPower(0);
+        FlyWheel.setVelocity(FLYWHEEL_VELOCITY);
+    }
 
     /**
      * Finds an up-facing RED or BLUE alliance goal tag. Any scorable goal is accepted
@@ -729,6 +969,9 @@ private static final double RUBBER_POWER = -1.0;
         aimMode = false;
         launchState = LaunchState.IDLE;
         launchTarget = null;
+        activeLaunchPosition = null;
+        dedicatedLaunchPosition = null;
+        suppressLaunchUntilRelease = true;
         hasAimTag = false;
         SPIN = false;
         launchStatus = "Canceled: " + reason;
@@ -742,6 +985,9 @@ private static final double RUBBER_POWER = -1.0;
         aimMode = false;
         launchState = LaunchState.IDLE;
         launchTarget = null;
+        activeLaunchPosition = null;
+        dedicatedLaunchPosition = null;
+        suppressLaunchUntilRelease = true;
         hasAimTag = false;
         SPIN = false;
         launchStatus = "Finished: " + reason;
@@ -771,19 +1017,39 @@ private static final double RUBBER_POWER = -1.0;
         telemetry.addData("Actual Velocity", FlyWheel.getVelocity());
         telemetry.addData("FlyWheel SPIN (A toggle)", SPIN);
         telemetry.addData("Aim mode", aimMode ? (launchState == LaunchState.SHOOTING ? "SHOOTING" : aimStatus) : aimStatus);
+        telemetry.addData("Launch mode", launchMode ? launchState : "off");
+        telemetry.addData("Launch status", launchStatus);
 
         Pose pose = follower.pose();
         telemetry.addData("Pedro pose", "%.1f, %.1f, %.1f",
                 pose.x(), pose.y(), Math.toDegrees(pose.heading()));
-        Pose desired = computeDesiredAimPose();
-        if (desired != null) {
-            telemetry.addData("Aim target", "%.1f, %.1f, %.0f (%s, %s)",
-                    desired.x(), desired.y(), Math.toDegrees(desired.heading()),
-                    aimTagLabel, aimPerpendicular ? "perp" : "face-tag");
-        }
-        telemetry.addData("Has vision pose", hasVisionPose);
 
-        if (vision != null && vision.isAvailable()) {
+        if (activeLaunchPosition != null) {
+            telemetry.addData("Launch position", "%s (%.1f, %.1f, %.1f)",
+                    activeLaunchPosition.name,
+                    activeLaunchPosition.pose.x(),
+                    activeLaunchPosition.pose.y(),
+                    Math.toDegrees(activeLaunchPosition.pose.heading()));
+            telemetry.addData("Distance to launch pos", "%.1f in", Math.hypot(
+                    pose.x() - activeLaunchPosition.pose.x(),
+                    pose.y() - activeLaunchPosition.pose.y()));
+        }
+
+        if (launchMode) {
+            telemetry.addData("Balls launched", ballLaunch);
+            telemetry.addData("Feeding", feeding);
+            telemetry.addData("At-speed loops", atSpeedCount);
+        }
+
+        if (USE_APRILTAG && vision != null && vision.isAvailable()) {
+            Pose desired = computeDesiredAimPose();
+            if (desired != null) {
+                telemetry.addData("Aim target", "%.1f, %.1f, %.0f (%s, %s)",
+                        desired.x(), desired.y(), Math.toDegrees(desired.heading()),
+                        aimTagLabel, aimPerpendicular ? "perp" : "face-tag");
+            }
+            telemetry.addData("Has vision pose", hasVisionPose);
+
             GoalTagVision.RobotFieldPose visionPose =
                     vision.getRobotPose(GOAL_TAG_MAX_AGE_MS);
             if (visionPose != null) {
@@ -795,50 +1061,19 @@ private static final double RUBBER_POWER = -1.0;
             } else {
                 telemetry.addData("Vision pose", "none valid");
             }
-        }
 
-        GoalTagVision.GoalTarget target = vision == null
-                ? null
-                : vision.getBestGoalTarget(GOAL_TAG_MAX_AGE_MS);
-
-        if (target != null) {
-            telemetry.addData("Goal tag", target.label
-                    + " (" + target.alliance + ", " + target.percentVisible + "%)");
-            telemetry.addData("Goal roll (deg)", "%.1f", target.rollDeg);
-            telemetry.addData("Goal range (in)", "%.1f", target.rangeIn);
-            telemetry.addData("Goal bearing (deg)", "%.1f", target.bearingDeg);
-            telemetry.addData("Goal age (ms)", target.ageMs);
-        } else if (launchMode && launchTarget != null) {
-            telemetry.addData("Goal tag", "LOST - holding " + launchTarget.label);
-        } else if (vision != null && !vision.isAvailable()) {
-            telemetry.addData("Goal tag", "camera unavailable");
-        } else {
-            telemetry.addData("Goal tag", "none scorable in view");
-        }
-
-        // Always show any visible red/blue alliance goal tags (updates telemetry whenever seen).
-        if (vision != null && vision.isAvailable()) {
-            boolean anySeen = false;
-            for (GoalTagVision.GoalTarget seen : vision.getGoalTargets(GOAL_TAG_MAX_AGE_MS)) {
-                anySeen = true;
-                telemetry.addData("Seen goal tag",
-                        seen.label + " (" + seen.alliance + ") roll "
-                                + String.format("%.1f", seen.rollDeg)
-                                + (seen.isScorable() ? " UP" : " down")
-                                + " age " + seen.ageMs + "ms");
+            GoalTagVision.GoalTarget target = vision.getBestGoalTarget(GOAL_TAG_MAX_AGE_MS);
+            if (target != null) {
+                telemetry.addData("Goal tag", target.label
+                        + " (" + target.alliance + ", " + target.percentVisible + "%)");
+                telemetry.addData("Goal range (in)", "%.1f", target.rangeIn);
+                telemetry.addData("Goal bearing (deg)", "%.1f", target.bearingDeg);
+            } else {
+                telemetry.addData("Goal tag", "none scorable in view");
             }
-            if (!anySeen) {
-                telemetry.addData("Seen goal tag", "none");
-            }
-        }
 
-        telemetry.addData("Launch goal", findLaunchGoal() != null
-                ? "READY" : "not up/in view");
-
-        if (launchMode) {
-            telemetry.addData("Balls launched", ballLaunch);
-            telemetry.addData("Feeding", feeding);
-            telemetry.addData("At-speed loops", atSpeedCount);
+            telemetry.addData("Launch goal", findLaunchGoal() != null
+                    ? "READY" : "not up/in view");
         }
 
         telemetry.update();

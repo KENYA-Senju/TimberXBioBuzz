@@ -47,7 +47,7 @@ public class StudioAutoSlantShort extends OpMode {
 
     // Poses / path (as provided)
     private final PoseFactory poseFactory = PoseFactory.degrees();
-    private final Pose start = poseFactory.of(31.0969, 11.4217, 55);
+    private final Pose start = poseFactory.of(25.13,11.41,54.1  );
     private final Pose point1 = poseFactory.of(15, 94.3054, 0);
 
     public Path path1() {

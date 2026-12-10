@@ -47,7 +47,7 @@ public class StudioAutoSlantOffset extends OpMode {
 
     // Poses / path (as provided)
     private final PoseFactory p = PoseFactory.degrees();
-    private final Pose start = p.of(31.0969, 11.4217, 60);
+    private final Pose start = p.of(25.13,11.41,54.1);
 
     private final Pose point1 = p.of(14.8636, 20.7899, 90);
     private final Pose point2 = p.of(14.9175, 89.4151, 90);
