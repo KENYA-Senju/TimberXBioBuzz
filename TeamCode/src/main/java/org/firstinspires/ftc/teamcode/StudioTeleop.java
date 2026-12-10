@@ -50,7 +50,7 @@ public class StudioTeleop extends OpMode {
     private static final double RUBBER_POWER = -0.5;
     private static final double FLYWHEEL_DROP_THRESHOLD = 100.0;
     private static final long MIN_SPINUP_MS = 250;
-    private static final int AT_SPEED_LOOPS = 5;
+    private static final double AT_SPEED_LOOPS = 0;
     private static final long STEP_TIMEOUT_MS = 5000;
     private static final long BALL_FEED_TIMEOUT_MS = 3000;
     private static final long SHOOT_TIMEOUT_MS = 20000;
@@ -134,6 +134,9 @@ public class StudioTeleop extends OpMode {
     private boolean launchMode = false;
     private LaunchState launchState = LaunchState.IDLE;
     private boolean wasLaunchButtonPressed = false;
+    private boolean wasShootTriggerPressed = false;
+    private boolean shootTriggerHeld = false;
+    private boolean shootRequiresTriggerHeld = false;
     private GoalTagVision.GoalTarget launchTarget;
     private String launchStatus = "Idle";
     private ValidLaunchPosition activeLaunchPosition;
@@ -220,13 +223,23 @@ public class StudioTeleop extends OpMode {
         FlyWheel.setDirection(DcMotorSimple.Direction.FORWARD);
         PIDFCoefficients pidfCoefficients = new PIDFCoefficients(P,0,0,F);
         FlyWheel.setPIDFCoefficients(DcMotor.RunMode.RUN_USING_ENCODER, pidfCoefficients);
+
+        // Run intake and flywheel for the entire teleop.
+        intakeWheel.setPower(-1);
+        FlyWheel.setVelocity(FLYWHEEL_VELOCITY);
     }
 
     @Override
     public void loop() {
+        handleShootTrigger();
         handleLaunchButton();
 
-        if (launchMode) {
+        boolean shooting = launchSequenceCommand != null && launchSequenceCommand.isScheduled();
+        if (shooting) {
+            launchState = LaunchState.SHOOTING;
+            // Shoot command controls feed/rubber; keep drivetrain stopped.
+            follower.stop();
+        } else if (launchMode) {
             updateLaunchMode();
         } else {
             handleAimButton();
@@ -240,6 +253,10 @@ public class StudioTeleop extends OpMode {
                 runManualControl();
             }
         }
+
+        // Keep intake and flywheel running for the entire teleop.
+        intakeWheel.setPower(-1);
+        FlyWheel.setVelocity(FLYWHEEL_VELOCITY);
 
         follower.update();
         Scheduler.execute();
@@ -259,39 +276,21 @@ public class StudioTeleop extends OpMode {
         follower.manual(forward, strafe, turn);
         handleFeedLock();
 
-        // Control of intake and shooter - Copied from Author's OBJ
-        if (gamepad1.right_trigger_pressed) {
-            intakeWheel.setPower(1);
-            leftIntake.setPower(1);
-            rightIntake.setPower(-1);
-            rubber.setPower(0.5);
-        } else if (gamepad1.left_trigger_pressed) {
-            intakeWheel.setPower(-1);
+        // Intake and flywheel run for the entire teleop.
+        intakeWheel.setPower(-1);
+        FlyWheel.setVelocity(FLYWHEEL_VELOCITY);
+
+        // Manual mechanism controls (right trigger is reserved for launch sequence).
+        if (gamepad1.left_trigger_pressed) {
             leftIntake.setPower(1);
             rightIntake.setPower(-1);
             rubber.setPower(-0.5);
         } else {
-            intakeWheel.setPower(0);
             leftIntake.setPower(0);
             rightIntake.setPower(0);
             rubber.setPower(0);
         }
 
-        // Toggle only on the rising edge: gamepad1.a stays true for the whole
-        // press, and loop() runs many times per press, so toggling on the level
-        // would flip the command every loop and end up back at velocity 0.
-//        boolean isAPressed = gamepad1.a;
-//        if (isAPressed && !wasAPressed) {
-//            SPIN = !SPIN;
-//            FlyWheel.setVelocity(SPIN ? targetFlyWheelVelocity : 0);
-//        }
-//        wasAPressed = isAPressed;
-        if(gamepad1.a) {
-            FlyWheel.setVelocity(FLYWHEEL_VELOCITY);
-        }
-        if (gamepad1.x) {
-            intakeWheel.setPower(-1);
-        }
         if (gamepad1.y) {
             rubber.setPower(-0.1);
         }
@@ -314,12 +313,61 @@ public class StudioTeleop extends OpMode {
         wasRightBumperPressed = isRightBumperPressed;
     }
 
+    /** Right trigger holds the launch (shoot) sequence. Release cancels it. */
+    private void handleShootTrigger() {
+        shootTriggerHeld = gamepad1.right_trigger > 0.5;
+        boolean shooting = launchSequenceCommand != null && launchSequenceCommand.isScheduled();
+
+        if (shootTriggerHeld && !wasShootTriggerPressed && !shooting) {
+            shootRequiresTriggerHeld = true;
+            startLaunchSequence();
+        }
+
+        wasShootTriggerPressed = shootTriggerHeld;
+    }
+
+    /** Starts the shooting sequence immediately (independent of launch/orient mode). */
+    private void startLaunchSequence() {
+        if (launchSequenceCommand != null && launchSequenceCommand.isScheduled()) {
+            return;
+        }
+
+        // Don't fight the orient/aim drive modes while a sequence is active.
+        if (launchMode) {
+            stopOrientMode("shoot sequence started");
+        }
+        if (aimMode) {
+            cancelAimMode("shoot sequence started");
+        }
+
+        launchState = LaunchState.SHOOTING;
+        launchTarget = null;
+        launchStatus = "Launching (manual trigger)";
+
+        follower.stop();
+
+        // Keep intake and flywheel running; gate/feed stay off while spinning up.
+        intakeWheel.setPower(-1);
+        FlyWheel.setVelocity(FLYWHEEL_VELOCITY);
+        leftIntake.setPower(0);
+        rightIntake.setPower(0);
+        rubber.setPower(0);
+        feedToFlyWheel.setPower(0);
+
+        launchSequenceCommand = shoot();
+        schedule(launchSequenceCommand);
+    }
+
     /**
      * Left stick starts a launch at the closest valid position.  Left bumper
      * plus a face/d-pad button starts a launch at that exact position.  Both are
      * held controls: releasing them exits launch mode.
      */
     private void handleLaunchButton() {
+        if (launchState == LaunchState.SHOOTING) {
+            return;
+        }
+
         ValidLaunchPosition dedicated = getDedicatedLaunchPosition();
         boolean launchHeld = gamepad1.left_stick_button || dedicated != null;
 
@@ -333,12 +381,6 @@ public class StudioTeleop extends OpMode {
             if (aimMode && aimPerpendicular) {
                 cancelAimMode("button released");
             }
-            return;
-        }
-
-        // A completed launch must not restart just because the button is still
-        // down.  Wait for the driver to release everything first.
-        if (suppressLaunchUntilRelease) {
             return;
         }
 
@@ -407,7 +449,6 @@ public class StudioTeleop extends OpMode {
     private void beginLaunchMode(ValidLaunchPosition dedicated) {
         long now = System.currentTimeMillis();
 
-        cancelLaunchSequenceCommand();
         launchMode = true;
         aimMode = false;
         launchState = LaunchState.NAVIGATING;
@@ -417,13 +458,11 @@ public class StudioTeleop extends OpMode {
                 : findClosestValidPosition(follower.pose());
         launchStatus = activeLaunchPosition == null
                 ? "No valid launch position"
-                : "Launch: navigating to " + activeLaunchPosition.name;
+                : "Orient: navigating to " + activeLaunchPosition.name;
         navigationStartMs = now;
         launchTarget = null;
 
-        stopMechanisms();
         follower.stop();
-        intakeWheel.setPower(-1);
     }
 
     private void updateLaunchMode() {
@@ -437,28 +476,31 @@ public class StudioTeleop extends OpMode {
             return;
         }
 
-        // Keep adjusting toward the exact target even while shooting.
-        driveTowardPose(activeLaunchPosition.pose);
-
-        if (launchState == LaunchState.SHOOTING) {
-            return;
-        }
-
         double distance = Math.hypot(
                 current.x() - activeLaunchPosition.pose.x(),
                 current.y() - activeLaunchPosition.pose.y());
         double headingError = Math.abs(normalizeDegrees(
                 Math.toDegrees(current.heading() - activeLaunchPosition.pose.heading())));
 
+        // Orient mode only: go to the nearest/selected valid point and hold there.
+        // Launch sequence is triggered separately (right trigger).
         boolean posOk = distance <= LAUNCH_START_POSITION_TOLERANCE_IN;
         boolean headingOk = headingError <= LAUNCH_START_HEADING_TOLERANCE_DEG;
         if (posOk && headingOk) {
-            beginLaunchSequence(activeLaunchPosition);
-            return;
+            follower.stop();
+            launchStatus = String.format("Orient: holding at %s (%.1f in, %.1f deg)",
+                    activeLaunchPosition.name, distance, headingError);
+        } else {
+            driveTowardPose(activeLaunchPosition.pose);
+            launchStatus = String.format("Orient: %s (%.1f in, %.1f deg away)",
+                    activeLaunchPosition.name, distance, headingError);
         }
 
-        launchStatus = String.format("Launch: %s (%.1f in, %.1f deg away)",
-                activeLaunchPosition.name, distance, headingError);
+        // Keep non-shoot mechanisms in a safe default while orienting.
+        leftIntake.setPower(0);
+        rightIntake.setPower(0);
+        rubber.setPower(0);
+        feedToFlyWheel.setPower(LOCK);
     }
 
     /** Robot-centric manual drive toward a field pose (position + heading). */
@@ -486,6 +528,18 @@ public class StudioTeleop extends OpMode {
 
         double headingError = normalizeDegrees(Math.toDegrees(target.heading() - current.heading()));
         double turn = clamp(headingError * 0.02, -0.25, 0.25);
+
+        boolean posStartOk = distance <= LAUNCH_START_POSITION_TOLERANCE_IN;
+        boolean headingStartOk = Math.abs(headingError) <= LAUNCH_START_HEADING_TOLERANCE_DEG;
+
+        // If we're close enough in position to start but heading is outside the
+        // start gate, pause translation and correct heading first. Strafe-heavy
+        // corrections near the target can inject yaw and prevent pos+heading from
+        // ever being satisfied on the same loop.
+        if (posStartOk && !headingStartOk) {
+            forward = 0;
+            strafe = 0;
+        }
 
         // Tight target deadband: keep trying to hit the position on the dot.
         if (distance <= LAUNCH_TARGET_POSITION_TOLERANCE_IN) {
@@ -581,7 +635,6 @@ public class StudioTeleop extends OpMode {
         launchMode = false;
         launchTarget = null;
 
-        stopMechanisms();
         follower.stop();
 
         // Seed from vision now if available; otherwise keep current Pinpoint pose.
@@ -798,7 +851,6 @@ public class StudioTeleop extends OpMode {
         SPIN = false;
         aimStatus = "Canceled: " + reason;
         follower.stop();
-        stopMechanisms();
     }
 
     /**
@@ -837,27 +889,7 @@ public class StudioTeleop extends OpMode {
     // (left stick now launches from the closest valid position; right stick runs
     // the legacy AprilTag aim mode when USE_APRILTAG is enabled)
 
-    /**
-     * Starts the existing launch sequence with no AprilTag/vision gating.  The
-     * robot holds the valid position it was given while shooting.
-     */
-    private void beginLaunchSequence(ValidLaunchPosition position) {
-        launchState = LaunchState.SHOOTING;
-        launchTarget = null;
-        launchStatus = "Launching at " + position.name;
 
-        // Keep intake running during the launch sequence; gate/feed stay off
-        // while the flywheel spins up. Drive adjustment continues in updateLaunchMode().
-        intakeWheel.setPower(-1);
-        leftIntake.setPower(0);
-        rightIntake.setPower(0);
-        rubber.setPower(0);
-        feedToFlyWheel.setPower(0);
-
-        // Run the Ivy-based launch sequence (mirrors StudioAutoSlantShort's shoot()).
-        launchSequenceCommand = shoot();
-        schedule(launchSequenceCommand);
-    }
 
     /**
      * Finds an up-facing RED or BLUE alliance goal tag. Any scorable goal is accepted
@@ -882,6 +914,10 @@ public class StudioTeleop extends OpMode {
     }
 
     private void beginShooting(GoalTagVision.GoalTarget target) {
+        if (launchSequenceCommand != null && launchSequenceCommand.isScheduled()) {
+            return;
+        }
+
         launchState = LaunchState.SHOOTING;
         launchTarget = target;
         launchStatus = "Shooting at " + target.label + " (" + target.percentVisible + "%)";
@@ -890,9 +926,9 @@ public class StudioTeleop extends OpMode {
         // Stop drive motors while shooting (avoid Pedro hold() RUN_TO_POSITION mode).
         follower.stop();
 
-        // Keep intake running during the launch sequence; gate/feed stay off
-        // while the flywheel spins up.
+        // Keep intake and flywheel running; gate/feed stay off while spinning up.
         intakeWheel.setPower(-1);
+        FlyWheel.setVelocity(FLYWHEEL_VELOCITY);
         leftIntake.setPower(0);
         rightIntake.setPower(0);
         rubber.setPower(0);
@@ -923,6 +959,13 @@ public class StudioTeleop extends OpMode {
                 })
                 .setExecute(() -> {
                     long now = System.currentTimeMillis();
+
+                    // Hold-to-launch: releasing the trigger stops the sequence.
+                    if (shootRequiresTriggerHeld && !shootTriggerHeld) {
+                        shootAborted = true;
+                        launchStatus = "Launch: canceled (trigger released)";
+                        return;
+                    }
 
                     if (now - shootStartMs >= SHOOT_TIMEOUT_MS) {
                         abortProgram();
@@ -1001,17 +1044,13 @@ public class StudioTeleop extends OpMode {
                 .setDone(() -> ballLaunch >= BALLS_TO_SHOOT || shootAborted)
                 .setEnd(endCondition -> {
                     stopFeedGate();
-                    // End the StudioTeleop launch mode once the sequence
-                    // finishes (the manual sequence used to call
-                    // finishLaunchMode/cancelLaunchMode here).  If the
-                    // launch mode was already canceled, the cancel/finish
-                    // path owns the cleanup.
-                    if (launchMode && launchState == LaunchState.SHOOTING) {
-                        if (ballLaunch >= BALLS_TO_SHOOT) {
-                            finishLaunchMode("complete");
-                        } else if (shootAborted) {
-                            cancelLaunchMode("shoot aborted");
-                        }
+                    rubber.setPower(0);
+                    feedToFlyWheel.setPower(0.5);
+                    shootRequiresTriggerHeld = false;
+                    launchSequenceCommand = null;
+                    launchState = LaunchState.IDLE;
+                    if (!shootAborted) {
+                        launchStatus = "Launch: complete (" + ballLaunch + "/" + BALLS_TO_SHOOT + ")";
                     }
                 });
     }
@@ -1027,12 +1066,12 @@ public class StudioTeleop extends OpMode {
     }
 
     private void stopMechanisms() {
-        intakeWheel.setPower(0);
+        intakeWheel.setPower(-1);
         rubber.setPower(0);
         leftIntake.setPower(0);
         rightIntake.setPower(0);
-
-        feedToFlyWheel.setPower(0);
+        FlyWheel.setVelocity(FLYWHEEL_VELOCITY);
+        feedToFlyWheel.setPower(0.5);
     }
 
     /** Stops the scheduled Ivy launch-sequence command, if it is still running. */
@@ -1043,38 +1082,27 @@ public class StudioTeleop extends OpMode {
         launchSequenceCommand = null;
     }
 
-    private void cancelLaunchMode(String reason) {
-        cancelLaunchSequenceCommand();
+    private void stopOrientMode(String reason) {
         launchMode = false;
         aimMode = false;
-        launchState = LaunchState.IDLE;
+        if (launchState != LaunchState.SHOOTING) {
+            launchState = LaunchState.IDLE;
+        }
         launchTarget = null;
         activeLaunchPosition = null;
         dedicatedLaunchPosition = null;
-        suppressLaunchUntilRelease = true;
         hasAimTag = false;
-        SPIN = false;
-        launchStatus = "Canceled: " + reason;
-        aimStatus = launchStatus;
+        launchStatus = reason;
+        aimStatus = reason;
         follower.stop();
-        stopMechanisms();
+    }
+
+    private void cancelLaunchMode(String reason) {
+        stopOrientMode("Canceled: " + reason);
     }
 
     private void finishLaunchMode(String reason) {
-        cancelLaunchSequenceCommand();
-        launchMode = false;
-        aimMode = false;
-        launchState = LaunchState.IDLE;
-        launchTarget = null;
-        activeLaunchPosition = null;
-        dedicatedLaunchPosition = null;
-        suppressLaunchUntilRelease = true;
-        hasAimTag = false;
-        SPIN = false;
-        launchStatus = "Finished: " + reason;
-        aimStatus = launchStatus;
-        follower.stop();
-        stopMechanisms();
+        stopOrientMode("Finished: " + reason);
     }
 
     private static double normalizeDegrees(double degrees) {
@@ -1177,9 +1205,13 @@ public class StudioTeleop extends OpMode {
 
     @Override
     public void stop() {
+        if (launchSequenceCommand != null && launchSequenceCommand.isScheduled()) {
+            launchSequenceCommand.cancel();
+        }
         if (launchMode) {
             cancelLaunchMode("OpMode stopped");
         }
+        stopMechanisms();
         if (vision != null) {
             vision.close();
         }
