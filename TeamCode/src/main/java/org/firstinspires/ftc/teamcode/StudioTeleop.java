@@ -116,7 +116,7 @@ public class StudioTeleop extends OpMode {
     private Servo rightFlower;
 
     private double targetFlyWheelVelocity = FLYWHEEL_VELOCITY;
-    private double LOCK = 0.5;
+    private double LOCK = 1;
 
     private boolean SPIN = false;
     private boolean wasAPressed = false;
