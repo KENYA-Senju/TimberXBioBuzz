@@ -55,24 +55,17 @@ public class StudioTeleop extends OpMode {
     private static final long BALL_FEED_TIMEOUT_MS = 3000;
     private static final long SHOOT_TIMEOUT_MS = 20000;
     //Optimal Shooting Positions
-    private final Pose slant_start = POSES.of(25.13,11.41,54.1);
-    private final Pose  far_pos_left = POSES.of(16.5, 20.3, 44.45);
-    private final Pose med_pos_left = POSES.of(26.25, 19.7, 51.94);
-    private final Pose close_pos_left = POSES.of(30.0969, 11.4217, 60);
-    //Same Code Inverted
-    private final Pose  far_pos_right = POSES.of(97.5, 20.3, 135.55);
-    private final Pose med_pos_right = POSES.of(87.75, 19.7, 128.06 );
-    private final Pose close_pos_right = POSES.of(82.9031, 12.7, 120.7);
+
 
     // ---- Valid launch positions ----
     // The left-stick launchMode navigates to whichever of these is closest to the
     // robot.  Dedicated controls always navigate to their exact position.
     // "Start" tolerance is the lax gate for when launching is reasonable.
     // "Target" tolerance is the tight deadband for actively driving to the dot.
-    private static final double LAUNCH_START_POSITION_TOLERANCE_IN = 3.0;
-    private static final double LAUNCH_START_HEADING_TOLERANCE_DEG = 8.0;
-    private static final double LAUNCH_TARGET_POSITION_TOLERANCE_IN = 0.5;
-    private static final double LAUNCH_TARGET_HEADING_TOLERANCE_DEG = 0.5;
+    private static final double LAUNCH_START_POSITION_TOLERANCE_IN = 0.1;
+    private static final double LAUNCH_START_HEADING_TOLERANCE_DEG = 0.1;
+    private static final double LAUNCH_TARGET_POSITION_TOLERANCE_IN = 0.1;
+    private static final double LAUNCH_TARGET_HEADING_TOLERANCE_DEG = 0.1 ;
 
     // AprilTag aiming is intentionally disabled until the vision pipeline is
     // tuned.  Flip this to true to put the old camera-based aim mode back into
@@ -80,18 +73,15 @@ public class StudioTeleop extends OpMode {
     private static final boolean USE_APRILTAG = false;
 
     private static final ValidLaunchPosition[] VALID_LAUNCH_POSITIONS = {
-            new ValidLaunchPosition("left1", POSES.of(16.9, 20.0, 44.6)),
-            new ValidLaunchPosition("left2", POSES.of(24.6, 13, 53.82)),
-            new ValidLaunchPosition("left3", POSES.of(20.1, 24, 39.7)),
-            new ValidLaunchPosition("right1", POSES.of(99.5, 16, 131.88)),
-            new ValidLaunchPosition("right2", POSES.of(85.38, 13, 120.03)),
-            new ValidLaunchPosition("right3", POSES.of(103.59, 22.5, 136.89)),
-            new ValidLaunchPosition("invRight1", POSES.of(36.54, 123.26, 308.84)),
-            new ValidLaunchPosition("invRight2", POSES.of(14.08, 113.22, 320.16)),
-            new ValidLaunchPosition("invLeft1", POSES.of(109.32, 114.06, 212.04)),
-            new ValidLaunchPosition("invLeft2", POSES.of(96.99, 113.15, 216.1)),
-            new ValidLaunchPosition("invLeft3", POSES.of(109.36, 105.89, 207.51)),
-            new ValidLaunchPosition("invRight3", POSES.of(27.00, 128.75, 309.77)),
+            new ValidLaunchPosition("left1", POSES.of(21.9,14.5,57.00)),
+            new ValidLaunchPosition("right1", POSES.of(75.4,12.59,118.96)),
+            new ValidLaunchPosition("right2", POSES.of(94.3,25.7,140.4)),
+            new ValidLaunchPosition("left2", POSES.of(40.00,12.59,180 - 138.22)),
+            new ValidLaunchPosition("invRight1", POSES.of( 93.75,119.23,213.86)),
+            new ValidLaunchPosition("invRight2", POSES.of(84.81,125.19,231.13)),
+            new ValidLaunchPosition("invLeft1", POSES.of( 12.13,123.7,318.48)),
+            new ValidLaunchPosition("invLeft2", POSES.of(17.64,116.68,336.00)),
+
     };
 
     private static final class ValidLaunchPosition {
@@ -224,9 +214,10 @@ public class StudioTeleop extends OpMode {
         PIDFCoefficients pidfCoefficients = new PIDFCoefficients(P,0,0,F);
         FlyWheel.setPIDFCoefficients(DcMotor.RunMode.RUN_USING_ENCODER, pidfCoefficients);
 
-        // Run intake and flywheel for the entire teleop.
+        // Run intake, flywheel, and rubber for the entire teleop.
         intakeWheel.setPower(-1);
         FlyWheel.setVelocity(FLYWHEEL_VELOCITY);
+        rubber.setPower(RUBBER_POWER);
     }
 
     @Override
@@ -254,9 +245,10 @@ public class StudioTeleop extends OpMode {
             }
         }
 
-        // Keep intake and flywheel running for the entire teleop.
+        // Keep intake, flywheel, and rubber running for the entire teleop.
         intakeWheel.setPower(-1);
         FlyWheel.setVelocity(FLYWHEEL_VELOCITY);
+        rubber.setPower(RUBBER_POWER);
 
         follower.update();
         Scheduler.execute();
@@ -276,23 +268,18 @@ public class StudioTeleop extends OpMode {
         follower.manual(forward, strafe, turn);
         handleFeedLock();
 
-        // Intake and flywheel run for the entire teleop.
+        // Intake, flywheel, and rubber run for the entire teleop.
         intakeWheel.setPower(-1);
         FlyWheel.setVelocity(FLYWHEEL_VELOCITY);
+        rubber.setPower(RUBBER_POWER);
 
         // Manual mechanism controls (right trigger is reserved for launch sequence).
         if (gamepad1.left_trigger_pressed) {
             leftIntake.setPower(1);
             rightIntake.setPower(-1);
-            rubber.setPower(-0.5);
         } else {
             leftIntake.setPower(0);
             rightIntake.setPower(0);
-            rubber.setPower(0);
-        }
-
-        if (gamepad1.y) {
-            rubber.setPower(-0.1);
         }
 
         if (gamepad1.dpad_up) {
@@ -346,12 +333,12 @@ public class StudioTeleop extends OpMode {
 
         follower.stop();
 
-        // Keep intake and flywheel running; gate/feed stay off while spinning up.
+        // Keep intake, flywheel, and rubber running; gate/feed stay off while spinning up.
         intakeWheel.setPower(-1);
         FlyWheel.setVelocity(FLYWHEEL_VELOCITY);
+        rubber.setPower(RUBBER_POWER);
         leftIntake.setPower(0);
         rightIntake.setPower(0);
-        rubber.setPower(0);
         feedToFlyWheel.setPower(0);
 
         launchSequenceCommand = shoot();
@@ -434,6 +421,9 @@ public class StudioTeleop extends OpMode {
         if (gamepad1.dpad_right) {
             return findValidLaunchPosition("invLeft1");
         }
+        if(gamepad1.dpad_down) {
+            return findValidLaunchPosition("invLeft2");
+        }
         return null;
     }
 
@@ -499,7 +489,7 @@ public class StudioTeleop extends OpMode {
         // Keep non-shoot mechanisms in a safe default while orienting.
         leftIntake.setPower(0);
         rightIntake.setPower(0);
-        rubber.setPower(0);
+        rubber.setPower(RUBBER_POWER);
         feedToFlyWheel.setPower(LOCK);
     }
 
@@ -518,7 +508,7 @@ public class StudioTeleop extends OpMode {
         double strafe = -forwardField * Math.sin(heading) + strafeField * Math.cos(heading);
 
         if (distance > 1e-6) {
-            double speed = clamp(distance * 0.04, 0.12, 0.45);
+            double speed = clamp(distance * 0.08, 0.18, 1.0);
             forward = (forward / distance) * speed;
             strafe = (strafe / distance) * speed;
         } else {
@@ -527,7 +517,7 @@ public class StudioTeleop extends OpMode {
         }
 
         double headingError = normalizeDegrees(Math.toDegrees(target.heading() - current.heading()));
-        double turn = clamp(headingError * 0.02, -0.25, 0.25);
+        double turn = clamp(headingError * 0.03, -0.6, 0.6);
 
         boolean posStartOk = distance <= LAUNCH_START_POSITION_TOLERANCE_IN;
         boolean headingStartOk = Math.abs(headingError) <= LAUNCH_START_HEADING_TOLERANCE_DEG;
@@ -926,12 +916,12 @@ public class StudioTeleop extends OpMode {
         // Stop drive motors while shooting (avoid Pedro hold() RUN_TO_POSITION mode).
         follower.stop();
 
-        // Keep intake and flywheel running; gate/feed stay off while spinning up.
+        // Keep intake, flywheel, and rubber running; gate/feed stay off while spinning up.
         intakeWheel.setPower(-1);
         FlyWheel.setVelocity(FLYWHEEL_VELOCITY);
+        rubber.setPower(RUBBER_POWER);
         leftIntake.setPower(0);
         rightIntake.setPower(0);
-        rubber.setPower(0);
         feedToFlyWheel.setPower(0);
 
         // Run the Ivy-based launch sequence (mirrors StudioAutoSlantShort's shoot()).
@@ -1044,7 +1034,7 @@ public class StudioTeleop extends OpMode {
                 .setDone(() -> ballLaunch >= BALLS_TO_SHOOT || shootAborted)
                 .setEnd(endCondition -> {
                     stopFeedGate();
-                    rubber.setPower(0);
+                    rubber.setPower(RUBBER_POWER);
                     feedToFlyWheel.setPower(0.5);
                     shootRequiresTriggerHeld = false;
                     launchSequenceCommand = null;
@@ -1067,7 +1057,7 @@ public class StudioTeleop extends OpMode {
 
     private void stopMechanisms() {
         intakeWheel.setPower(-1);
-        rubber.setPower(0);
+        rubber.setPower(RUBBER_POWER);
         leftIntake.setPower(0);
         rightIntake.setPower(0);
         FlyWheel.setVelocity(FLYWHEEL_VELOCITY);
