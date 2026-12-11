@@ -7,13 +7,17 @@ import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.PIDFCoefficients;
+/*
+private double P = 180.000;
 
+private double F = 18.1579;
+ */
 
 @TeleOp
 public class FlyWheelPIDFTuner extends OpMode{
     public DcMotorEx flywheelMotor;
 
-    public double highVelocity = 1020.0;
+    public double highVelocity = 1150.0;
     public double lowVelocity = 950;
 
     double curTargetVelocity = highVelocity;

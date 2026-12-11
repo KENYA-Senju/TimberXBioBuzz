@@ -7,6 +7,7 @@ import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 import com.qualcomm.robotcore.hardware.CRServo;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
+import com.qualcomm.robotcore.hardware.Servo;
 
 import org.firstinspires.ftc.teamcode.pedro.Constants_New;
 
@@ -17,6 +18,10 @@ public class PID_Test extends OpMode {
     private DcMotor intakeWheel;
     private CRServo leftIntake;
     private CRServo rightIntake;
+
+    private Servo leftFlower;
+
+    private Servo rightFlower;
     private DcMotor rubber;
     private Follower follower;
     double targetFlyWheelVelocity = 1100.0; // A starting flywheel velocity
@@ -37,8 +42,16 @@ public class PID_Test extends OpMode {
         FlyWheel.setMode(DcMotorEx.RunMode.STOP_AND_RESET_ENCODER);
         FlyWheel.setMode(DcMotorEx.RunMode.RUN_USING_ENCODER);
         feedToFlyWheel = hardwareMap.get(DcMotor.class, "Two");
+
+        rightFlower = hardwareMap.get(Servo.class, "rightFlower");
+        leftFlower = hardwareMap.get(Servo.class, "leftFlower");
     }
 
+    @Override
+    public void start(){
+        rightFlower.setPosition(0);
+        leftFlower.setPosition(0);
+    }
     @Override
     public void loop() {
         double forward = -gamepad1.left_stick_y;
@@ -76,10 +89,14 @@ public class PID_Test extends OpMode {
             rubber.setPower(0);
         }
         if (gamepad1.a) {
-            FlyWheel.setVelocity(targetFlyWheelVelocity);
+
+            leftFlower.setPosition(0.5);
+            rightFlower.setPosition(0.5);
         }
         if (gamepad1.b){
-            FlyWheel.setVelocity(0);
+            leftFlower.setPosition(0);
+            rightFlower.setPosition(0);
+
         }
         if (gamepad1.dpad_up) {
             feedToFlyWheel.setPower(0.5);

@@ -42,7 +42,7 @@ public class StudioPositionalTestAuto extends OpMode {
 
     private final Pose start = p.of(57, 9, 90);
 
-    private final Pose point1 = p.of(88.87,11.41,125.9);
+    private final Pose point1 = p.of(6,47,180);
 
     public Path path1() {
         return line(start, point1).linear(start, point1);

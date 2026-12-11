@@ -15,6 +15,7 @@ import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
 import com.qualcomm.robotcore.hardware.DcMotorSimple;
 import com.qualcomm.robotcore.hardware.PIDFCoefficients;
+import com.qualcomm.robotcore.hardware.Servo;
 
 import org.firstinspires.ftc.teamcode.pedro.Constants_New;
 
@@ -62,10 +63,10 @@ public class StudioTeleop extends OpMode {
     // robot.  Dedicated controls always navigate to their exact position.
     // "Start" tolerance is the lax gate for when launching is reasonable.
     // "Target" tolerance is the tight deadband for actively driving to the dot.
-    private static final double LAUNCH_START_POSITION_TOLERANCE_IN = 0.1;
+    private static final double LAUNCH_START_POSITION_TOLERANCE_IN = 0.5;
     private static final double LAUNCH_START_HEADING_TOLERANCE_DEG = 0.1;
-    private static final double LAUNCH_TARGET_POSITION_TOLERANCE_IN = 0.1;
-    private static final double LAUNCH_TARGET_HEADING_TOLERANCE_DEG = 0.1 ;
+    private static final double LAUNCH_TARGET_POSITION_TOLERANCE_IN = 0.5;
+    private static final double LAUNCH_TARGET_HEADING_TOLERANCE_DEG = 0.1;
 
     // AprilTag aiming is intentionally disabled until the vision pipeline is
     // tuned.  Flip this to true to put the old camera-based aim mode back into
@@ -74,12 +75,8 @@ public class StudioTeleop extends OpMode {
 
     private static final ValidLaunchPosition[] VALID_LAUNCH_POSITIONS = {
             new ValidLaunchPosition("left1", POSES.of(21.9,14.5,57.00)),
-            new ValidLaunchPosition("right1", POSES.of(75.4,12.59,118.96)),
             new ValidLaunchPosition("right2", POSES.of(94.3,25.7,140.4)),
-            new ValidLaunchPosition("left2", POSES.of(40.00,12.59,180 - 138.22)),
             new ValidLaunchPosition("invRight1", POSES.of( 93.75,119.23,213.86)),
-            new ValidLaunchPosition("invRight2", POSES.of(84.81,125.19,231.13)),
-            new ValidLaunchPosition("invLeft1", POSES.of( 12.13,123.7,318.48)),
             new ValidLaunchPosition("invLeft2", POSES.of(17.64,116.68,336.00)),
 
     };
@@ -105,6 +102,10 @@ public class StudioTeleop extends OpMode {
     private DcMotor rubber;
     private Follower follower;
     private GoalTagVision vision;
+
+    private Servo leftFlower;
+
+    private Servo rightFlower;
 
     private double targetFlyWheelVelocity = FLYWHEEL_VELOCITY;
     private double LOCK = 0.5;
@@ -196,6 +197,8 @@ public class StudioTeleop extends OpMode {
         rightIntake = hardwareMap.get(CRServo.class, "rightIntake");
         rubber = hardwareMap.get(DcMotor.class, "rubber");
         FlyWheel = hardwareMap.get(DcMotorEx.class, "FlyWheel");
+        leftFlower = hardwareMap.get(Servo.class, "leftFlower");
+        rightFlower = hardwareMap.get(Servo.class, "rightFlower");
 
         feedToFlyWheel = hardwareMap.get(DcMotor.class, "Two");
         intakeWheel.setDirection(DcMotor.Direction.REVERSE);
@@ -288,6 +291,16 @@ public class StudioTeleop extends OpMode {
             feedToFlyWheel.setPower(0.5);
         } else {
             feedToFlyWheel.setPower(LOCK);
+        }
+
+        if(gamepad1.dpad_left) {
+            leftFlower.setPosition(0);
+            rightFlower.setPosition(0);
+        }
+        if(gamepad1.dpad_right) {
+            leftFlower.setPosition(-0.75);
+            rightFlower.setPosition(0.75);
+
         }
     }
 
@@ -404,26 +417,15 @@ public class StudioTeleop extends OpMode {
             return findValidLaunchPosition("left1");
         }
         if (gamepad1.b) {
-            return findValidLaunchPosition("left2");
-        }
-        if (gamepad1.x) {
-            return findValidLaunchPosition("right1");
-        }
-        if (gamepad1.y) {
             return findValidLaunchPosition("right2");
         }
-        if (gamepad1.dpad_left) {
+        if (gamepad1.x ){
             return findValidLaunchPosition("invRight1");
         }
-        if (gamepad1.dpad_up) {
-            return findValidLaunchPosition("invRight2");
-        }
-        if (gamepad1.dpad_right) {
-            return findValidLaunchPosition("invLeft1");
-        }
-        if(gamepad1.dpad_down) {
+        if (gamepad1.y) {
             return findValidLaunchPosition("invLeft2");
         }
+
         return null;
     }
 
@@ -592,6 +594,7 @@ public class StudioTeleop extends OpMode {
         if (aimMode || wasAimButtonPressed) {
             return;
         }
+
 
         wasAimButtonPressed = true;
 
