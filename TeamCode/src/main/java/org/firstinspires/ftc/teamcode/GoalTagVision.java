@@ -201,6 +201,19 @@ public final class GoalTagVision {
     }
 
     /**
+     * Returns {@code true} when the freshest visible HIVE pose indicates the hive
+     * is tipped beyond the normal level tolerance, {@code false} when a fresh pose
+     * is visible but level, or {@code null} when no usable HIVE pose is available.
+     */
+    public Boolean getHiveTipped(long maxAgeMs) {
+        RobotFieldPose pose = getRobotPose(maxAgeMs);
+        if (pose == null) {
+            return null;
+        }
+        return Math.abs(pose.hiveTiltDeg) >= BioBuzzField.LEVEL_TOLERANCE_DEG;
+    }
+
+    /**
      * Returns the best absolute robot pose from the freshest, most complete HIVE
      * cluster, or {@code null} if no usable cluster is in view.  A pose is only
      * accepted when the tilt solution passes the level-robot pitch check.

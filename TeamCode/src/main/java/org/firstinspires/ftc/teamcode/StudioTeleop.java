@@ -23,10 +23,19 @@ import org.firstinspires.ftc.teamcode.pedro.Constants_New;
 public class StudioTeleop extends OpMode {
     private static final String CAMERA_NAME = "webcam 1";
 
+    // ---- Vision / localization (BioBuzz AprilTag clusters) ----
+    // BioBuzz field has 16 AprilTags total in 4 clusters (2 per RED/BLUE hive, 4 tags per cluster).
+    // GoalTagVision uses cluster detections (not lone tags) to get a field-corrected robot pose.
+    // This relocalizes Pedro/Pinpoint to reduce dead-wheel encoder drift over time.
+    private static final boolean USE_VISION_LOCALIZATION = true;
+    // Legacy camera aim/launch flow (right-stick aim). Kept off unless tuning vision aim.
+    private static final boolean USE_APRILTAG_AIM = false;
+    private static final GoalTagVision.Alliance DEFAULT_ALLIANCE = GoalTagVision.Alliance.RED;
+
     // ---- Launch controls (hold) ----
     // Left stick: navigate to the closest valid launch position, then shoot.
     // Left bumper + A/B/X/Y or d-pad: navigate to that exact valid position, then shoot.
-    // Right stick: legacy AprilTag aim mode, only active when USE_APRILTAG is true.
+    // Right stick: legacy AprilTag aim mode, only active when USE_APRILTAG_AIM is true.
     private static final PoseFactory POSES = PoseFactory.degrees();
 
     private static final long GOAL_TAG_MAX_AGE_MS = 500;
@@ -69,9 +78,8 @@ public class StudioTeleop extends OpMode {
     private static final double LAUNCH_TARGET_HEADING_TOLERANCE_DEG = 0.1;
 
     // AprilTag aiming is intentionally disabled until the vision pipeline is
-    // tuned.  Flip this to true to put the old camera-based aim mode back into
+    // tuned.  Flip USE_APRILTAG_AIM to true to put the old camera-based aim mode back into
     // the control flow; launchMode itself never uses the camera.
-    private static final boolean USE_APRILTAG = false;
 
     private static final ValidLaunchPosition[] VALID_LAUNCH_POSITIONS = {
             new ValidLaunchPosition("left1", POSES.of(21.9,14.5,57.00)),
@@ -113,6 +121,15 @@ public class StudioTeleop extends OpMode {
     private boolean SPIN = false;
     private boolean wasAPressed = false;
     private boolean wasRightBumperPressed = false;
+
+    // ---- Vision state ----
+    private GoalTagVision.Alliance alliance = DEFAULT_ALLIANCE;
+    private boolean wasAllianceLeftPressed = false;
+    private boolean wasAllianceRightPressed = false;
+    private GoalTagVision.RobotFieldPose lastVisionPose;
+    private GoalTagVision.GoalTarget allianceUpSide;
+    private String allianceUpSideStatus = "No alliance hive cluster seen";
+    private String visionLocalizationStatus = "Vision localization disabled";
 
     // ---- Launch mode state ----
     private enum LaunchState {
@@ -186,7 +203,7 @@ public class StudioTeleop extends OpMode {
 
         follower.setPose(PoseFactory.degrees().of(57,9,90));
 
-        if (USE_APRILTAG) {
+        if (USE_VISION_LOCALIZATION || USE_APRILTAG_AIM) {
             vision = new GoalTagVision(hardwareMap, CAMERA_NAME);
         } else {
             vision = null;
@@ -203,10 +220,12 @@ public class StudioTeleop extends OpMode {
         feedToFlyWheel = hardwareMap.get(DcMotor.class, "Two");
         intakeWheel.setDirection(DcMotor.Direction.REVERSE);
 
-        if (USE_APRILTAG) {
-            launchStatus = vision.isAvailable() ? "Ready" : "Camera unavailable: " + vision.getError();
+        if (vision != null) {
+            launchStatus = vision.isAvailable() ? "Ready (vision enabled)" : "Camera unavailable: " + vision.getError();
+            visionLocalizationStatus = vision.isAvailable() ? "Ready" : "Camera unavailable";
         } else {
-            launchStatus = "Ready (AprilTag disabled)";
+            launchStatus = "Ready (vision disabled)";
+            visionLocalizationStatus = "Disabled";
         }
 
         //Flywheel PIDF Coefficients Integration
@@ -224,16 +243,55 @@ public class StudioTeleop extends OpMode {
     }
 
     @Override
+    public void init_loop() {
+        handleAllianceSelection();
+
+        if (vision != null && vision.isAvailable()) {
+            lastVisionPose = vision.getRobotPose(LOCALIZATION_MAX_AGE_MS);
+            allianceUpSide = findAllianceUpSide();
+            allianceUpSideStatus = describeAllianceUpSide();
+        } else if (vision != null) {
+            visionLocalizationStatus = "Camera unavailable: " + vision.getError();
+        }
+
+        telemetry.addData("Alliance (dpad left/right)", alliance);
+        telemetry.addData("Vision", vision == null ? "disabled" : (vision.isAvailable() ? CAMERA_NAME : "unavailable"));
+        telemetry.addData("Vision localization", USE_VISION_LOCALIZATION);
+        telemetry.addData("AprilTag aim", USE_APRILTAG_AIM);
+        telemetry.addData("Alliance hive side UP", allianceUpSideStatus);
+        if (lastVisionPose != null) {
+            telemetry.addData("Vision pose", "%.1f, %.1f, %.1f (%s tilt %.1f)",
+                    lastVisionPose.pedroX(), lastVisionPose.pedroY(), lastVisionPose.pedroHeadingDeg(),
+                    lastVisionPose.label, lastVisionPose.hiveTiltDeg);
+        }
+        telemetry.update();
+    }
+
+    @Override
     public void loop() {
         handleShootTrigger();
         handleLaunchButton();
 
         boolean shooting = launchSequenceCommand != null && launchSequenceCommand.isScheduled();
+        poseCorrectedThisLoop = false;
+
         if (shooting) {
             launchState = LaunchState.SHOOTING;
             // Shoot command controls feed/rubber; keep drivetrain stopped.
             follower.stop();
+            // Keep localization updated even while shooting if a cluster is visible.
+            if (USE_VISION_LOCALIZATION) {
+                poseCorrectedThisLoop = relocalizeFromVision();
+            } else {
+                refreshVisionState();
+            }
         } else if (launchMode) {
+            // Launch/orient mode relies on Pedro pose; keep it corrected against dead-wheel drift.
+            if (USE_VISION_LOCALIZATION) {
+                poseCorrectedThisLoop = relocalizeFromVision();
+            } else {
+                refreshVisionState();
+            }
             updateLaunchMode();
         } else {
             handleAimButton();
@@ -241,9 +299,19 @@ public class StudioTeleop extends OpMode {
             if (aimMode) {
                 // Only perpendicular mode uses absolute field localization.
                 // Face-tag mode is purely camera range/bearing based (no field-pose correction).
-                poseCorrectedThisLoop = aimPerpendicular && relocalizeFromVision();
+                if (aimPerpendicular && USE_VISION_LOCALIZATION) {
+                    poseCorrectedThisLoop = relocalizeFromVision();
+                } else {
+                    refreshVisionState();
+                }
                 updateAimMode();
             } else {
+                // Normal manual driving: relocalize whenever a fresh BioBuzz cluster is visible.
+                if (USE_VISION_LOCALIZATION) {
+                    poseCorrectedThisLoop = relocalizeFromVision();
+                } else {
+                    refreshVisionState();
+                }
                 runManualControl();
             }
         }
@@ -576,7 +644,7 @@ public class StudioTeleop extends OpMode {
     }
 
     private void handleAimButton() {
-        if (!USE_APRILTAG) {
+        if (!USE_APRILTAG_AIM) {
             wasAimButtonPressed = false;
             return;
         }
@@ -847,12 +915,23 @@ public class StudioTeleop extends OpMode {
     }
 
     /**
-     * Called every loop while launch is active.  When an AprilTag pose is fresh,
-     * it corrects Pedro/Pinpoint's pose so odometry drift is bounded by vision.
+     * Called every loop while vision localization is active. Uses a fresh BioBuzz
+     * AprilTag cluster pose (4-tag hive cluster) to correct Pedro/Pinpoint pose so
+     * dead-wheel odometry drift is bounded by vision.
      */
     private boolean relocalizeFromVision() {
+        if (vision == null || !vision.isAvailable()) {
+            visionLocalizationStatus = vision == null ? "Vision not initialized" : "Camera unavailable: " + vision.getError();
+            return false;
+        }
+
         GoalTagVision.RobotFieldPose visionPose = vision.getRobotPose(LOCALIZATION_MAX_AGE_MS);
+        lastVisionPose = visionPose;
+        allianceUpSide = findAllianceUpSide();
+        allianceUpSideStatus = describeAllianceUpSide();
+
         if (visionPose == null) {
+            visionLocalizationStatus = "No fresh BioBuzz cluster pose";
             return false;
         }
 
@@ -867,6 +946,8 @@ public class StudioTeleop extends OpMode {
         if (positionError < RELOCALIZE_POSITION_THRESHOLD_IN
                 && headingError < RELOCALIZE_HEADING_THRESHOLD_DEG) {
             hasVisionPose = true;
+            visionLocalizationStatus = String.format("Skipped (%.1fin, %.1fdeg) %s",
+                    positionError, headingError, visionPose.label);
             telemetry.addData("AprilTag relocalize", "skipped (%.1f in, %.1f deg)",
                     positionError, headingError);
             return false;
@@ -874,9 +955,75 @@ public class StudioTeleop extends OpMode {
 
         follower.setPose(corrected);
         hasVisionPose = true;
+        visionLocalizationStatus = String.format("Applied (%.1fin, %.1fdeg) %s",
+                positionError, headingError, visionPose.label);
         telemetry.addData("AprilTag relocalize", "%.1f, %.1f, %.0f (%s)",
                 corrected.x(), corrected.y(), visionPose.pedroHeadingDeg(), visionPose.label);
         return true;
+    }
+
+    /** Refreshes visible-cluster state for telemetry/logic when not applying pose correction. */
+    private void refreshVisionState() {
+        if (vision == null || !vision.isAvailable()) {
+            return;
+        }
+        lastVisionPose = vision.getRobotPose(LOCALIZATION_MAX_AGE_MS);
+        allianceUpSide = findAllianceUpSide();
+        allianceUpSideStatus = describeAllianceUpSide();
+    }
+
+    private void handleAllianceSelection() {
+        boolean left = gamepad1.dpad_left;
+        boolean right = gamepad1.dpad_right;
+        if (left && !wasAllianceLeftPressed) {
+            alliance = GoalTagVision.Alliance.RED;
+        } else if (right && !wasAllianceRightPressed) {
+            alliance = GoalTagVision.Alliance.BLUE;
+        }
+        wasAllianceLeftPressed = left;
+        wasAllianceRightPressed = right;
+    }
+
+    /** Best visible scorable (up-facing) BioBuzz cluster for our selected alliance. */
+    private GoalTagVision.GoalTarget findAllianceUpSide() {
+        if (vision == null || !vision.isAvailable()) {
+            return null;
+        }
+
+        GoalTagVision.GoalTarget best = null;
+        for (GoalTagVision.GoalTarget target : vision.getGoalTargets(GOAL_TAG_MAX_AGE_MS)) {
+            if (target.alliance != alliance || !target.isScorable()) {
+                continue;
+            }
+            if (isBetterClusterTarget(target, best)) {
+                best = target;
+            }
+        }
+        return best;
+    }
+
+    private static boolean isBetterClusterTarget(GoalTagVision.GoalTarget candidate, GoalTagVision.GoalTarget currentBest) {
+        if (currentBest == null) {
+            return true;
+        }
+        if (candidate.percentVisible != currentBest.percentVisible) {
+            return candidate.percentVisible > currentBest.percentVisible;
+        }
+        if (candidate.ageMs != currentBest.ageMs) {
+            return candidate.ageMs < currentBest.ageMs;
+        }
+        return Math.abs(candidate.bearingDeg) < Math.abs(currentBest.bearingDeg);
+    }
+
+    private String describeAllianceUpSide() {
+        if (vision == null || !vision.isAvailable()) {
+            return "Camera unavailable";
+        }
+        if (allianceUpSide == null) {
+            return "No UP cluster visible for " + alliance;
+        }
+        return allianceUpSide.label + " (" + allianceUpSide.percentVisible + "%, bearing "
+                + String.format("%.1f", allianceUpSide.bearingDeg) + "deg)";
     }
 
     // (left stick now launches from the closest valid position; right stick runs
@@ -885,21 +1032,28 @@ public class StudioTeleop extends OpMode {
 
 
     /**
-     * Finds an up-facing RED or BLUE alliance goal tag. Any scorable goal is accepted
-     * (pose/telemetry are updated from all visible tags; this gates the shoot).
+     * Finds the up-facing BioBuzz hive cluster for our selected alliance.
+     * BioBuzz clusters are 4-tag families (RED/BLUE, each hive has 2 sides = 2 clusters).
+     * The "up" side is the scorable (upward-facing) cluster.
      */
     private GoalTagVision.GoalTarget findLaunchGoal() {
         if (vision == null || !vision.isAvailable()) {
             return null;
         }
 
+        // Prefer our alliance's UP side. This is the scorable side of our alliance hive.
+        GoalTagVision.GoalTarget allianceBest = findAllianceUpSide();
+        if (allianceBest != null) {
+            return allianceBest;
+        }
+
+        // Fallback: any visible scorable cluster (useful before alliance is set / in testing).
         GoalTagVision.GoalTarget best = null;
         for (GoalTagVision.GoalTarget target : vision.getGoalTargets(GOAL_TAG_MAX_AGE_MS)) {
             if (!target.isScorable()) {
                 continue;
             }
-            if (best == null
-                    || Math.abs(target.bearingDeg) < Math.abs(best.bearingDeg)) {
+            if (isBetterClusterTarget(target, best)) {
                 best = target;
             }
         }
@@ -1114,6 +1268,7 @@ public class StudioTeleop extends OpMode {
 
     private void reportTelemetry() {
         telemetry.addData("OpMode", getClass().getSimpleName());
+        telemetry.addData("Alliance", alliance + " (init: dpad left=RED, right=BLUE)");
         telemetry.addData("LOCK", LOCK);
         telemetry.addData("Target Velocity", targetFlyWheelVelocity);
         telemetry.addData("Actual Velocity", FlyWheel.getVelocity());
@@ -1158,19 +1313,17 @@ public class StudioTeleop extends OpMode {
             telemetry.addData("At-speed loops", atSpeedCount);
         }
 
-        if (USE_APRILTAG && vision != null && vision.isAvailable()) {
-            Pose desired = computeDesiredAimPose();
-            if (desired != null) {
-                telemetry.addData("Aim target", "%.1f, %.1f, %.0f (%s, %s)",
-                        desired.x(), desired.y(), Math.toDegrees(desired.heading()),
-                        aimTagLabel, aimPerpendicular ? "perp" : "face-tag");
-            }
+        if (vision != null && vision.isAvailable()) {
+            telemetry.addData("Vision localization", USE_VISION_LOCALIZATION ? "ON" : "OFF");
+            telemetry.addData("Vision relocalize", visionLocalizationStatus);
             telemetry.addData("Has vision pose", hasVisionPose);
+            telemetry.addData("Alliance hive side UP", allianceUpSideStatus);
 
-            GoalTagVision.RobotFieldPose visionPose =
-                    vision.getRobotPose(GOAL_TAG_MAX_AGE_MS);
+            GoalTagVision.RobotFieldPose visionPose = lastVisionPose != null
+                    ? lastVisionPose
+                    : vision.getRobotPose(GOAL_TAG_MAX_AGE_MS);
             if (visionPose != null) {
-                telemetry.addData("Vision pose", "%.1f, %.1f, %.1f (%s, %d%%, tilt %.0f)",
+                telemetry.addData("Vision pose", "%.1f, %.1f, %.1f (%s, %d%%, tilt %.1f)",
                         visionPose.pedroX(), visionPose.pedroY(),
                         visionPose.pedroHeadingDeg(), visionPose.label,
                         visionPose.percentVisible, visionPose.hiveTiltDeg);
@@ -1179,18 +1332,36 @@ public class StudioTeleop extends OpMode {
                 telemetry.addData("Vision pose", "none valid");
             }
 
-            GoalTagVision.GoalTarget target = vision.getBestGoalTarget(GOAL_TAG_MAX_AGE_MS);
-            if (target != null) {
-                telemetry.addData("Goal tag", target.label
-                        + " (" + target.alliance + ", " + target.percentVisible + "%)");
-                telemetry.addData("Goal range (in)", "%.1f", target.rangeIn);
-                telemetry.addData("Goal bearing (deg)", "%.1f", target.bearingDeg);
-            } else {
-                telemetry.addData("Goal tag", "none scorable in view");
+            // Show all visible BioBuzz clusters (4 clusters total on field, each 4 tags).
+            java.util.List<GoalTagVision.GoalTarget> visibleClusters = vision.getGoalTargets(GOAL_TAG_MAX_AGE_MS);
+            telemetry.addData("Visible BioBuzz clusters", visibleClusters.size());
+            for (GoalTagVision.GoalTarget cluster : visibleClusters) {
+                telemetry.addData("Cluster", "%s (%s) %s %d%% range %.1f bearing %.1f",
+                        cluster.label,
+                        cluster.alliance,
+                        cluster.isScorable() ? "UP/SCORABLE" : "DOWN",
+                        cluster.percentVisible,
+                        cluster.rangeIn,
+                        cluster.bearingDeg);
             }
 
-            telemetry.addData("Launch goal", findLaunchGoal() != null
-                    ? "READY" : "not up/in view");
+            if (USE_APRILTAG_AIM) {
+                Pose desired = computeDesiredAimPose();
+                if (desired != null) {
+                    telemetry.addData("Aim target", "%.1f, %.1f, %.0f (%s, %s)",
+                            desired.x(), desired.y(), Math.toDegrees(desired.heading()),
+                            aimTagLabel, aimPerpendicular ? "perp" : "face-tag");
+                }
+            }
+
+            GoalTagVision.GoalTarget target = findLaunchGoal();
+            telemetry.addData("Launch goal", target != null
+                    ? target.label + " (" + (target.isScorable() ? "UP" : "DOWN") + ")"
+                    : "not up/in view");
+        } else if (vision != null) {
+            telemetry.addData("Vision", "camera unavailable: " + vision.getError());
+        } else {
+            telemetry.addData("Vision", "disabled");
         }
 
         telemetry.update();
