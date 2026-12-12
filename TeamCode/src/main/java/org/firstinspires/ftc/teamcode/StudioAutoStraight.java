@@ -18,6 +18,8 @@ import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import com.qualcomm.robotcore.hardware.CRServo;
 import com.qualcomm.robotcore.hardware.DcMotor;
 import com.qualcomm.robotcore.hardware.DcMotorEx;
+import com.qualcomm.robotcore.hardware.DcMotorSimple;
+import com.qualcomm.robotcore.hardware.PIDFCoefficients;
 
 import org.firstinspires.ftc.teamcode.pedro.Constants_New;
 
@@ -34,9 +36,7 @@ public class StudioAutoStraight extends OpMode {
     // hardware power / velocity held for the whole autonomous
     private static final double INTAKE_POWER = -1.0;
     private static final double RUBBER_POWER = -0.5;
-    private static final double FLYWHEEL_VELOCITY = 1100.0;
-    // Seconds to keep intake powers running after the 2nd path finishes.
-    private static final double INTAKE_DELAY = 1.5;
+    private static final double FLYWHEEL_VELOCITY = 1020.0;
     private final PoseFactory p = PoseFactory.degrees();
     // our poses
 
@@ -45,7 +45,7 @@ public class StudioAutoStraight extends OpMode {
 
     private final Pose far_park = p.of(12.4568, 120.6926, -90);
 
-    private final Pose short_park =p.of(12.4568, 87.6926, -90);
+    private final Pose short_park =p.of(12.4568, 90, -90);
     private final Pose path1Control1 = p.of(21.1857, 46.4687, 0);
 
     public Path slant_to_far_park() {
@@ -68,10 +68,10 @@ public class StudioAutoStraight extends OpMode {
 
     // Overall shoot() timeout
     private static final long SHOOT_TIMEOUT_MS = 20000;
-    // ---- Shooter tuning ----
+    // ---- Shooter tuning (ported from StudioTeleop, automatic) ----
     private static final int BALLS_TO_SHOOT = 4;
     private static final double SHOOT_VELOCITY_TOLERANCE = 10.0; // within 10 ticks/s
-    private static final double SHOOT_FEED_POWER = -0.5;
+    private static final double SHOOT_FEED_POWER = 0.5; // launch/feed direction
 
     // A drop this large from the highest velocity seen counts as a ball launch.
     private static final double FLYWHEEL_DROP_THRESHOLD = 100.0;
@@ -80,13 +80,19 @@ public class StudioAutoStraight extends OpMode {
     private static final long MIN_SPINUP_MS = 250;
 
     // Consecutive in-range velocity samples required before feeding.
-    private static final int AT_SPEED_LOOPS = 5;
+    private static final int AT_SPEED_LOOPS = 10;
 
-    // Runtime state for shoot() (reset every time the command starts)
+    // Keep mechanisms running all the time (ported from StudioTeleop).
+    private static final double FEED_GATE_IDLE_POWER = -0.5; // default reverse/hold when not feeding
+
+    // Flywheel PIDF (ported from StudioTeleop for consistent velocity control)
+    private static final double FLYWHEEL_P = 180.000;
+    private static final double FLYWHEEL_F = 18.1579;
+
+    // ---- shoot() runtime state (ported from StudioTeleop, automatic) ----
     private int ballLaunch;
     private int atSpeedCount;
     private long shootStartMs;
-
     private long stepStartMs;
     private long feedStartMs;
     private double peakVelocity;
@@ -107,34 +113,39 @@ public class StudioAutoStraight extends OpMode {
                     feeding = false;
                     shootAborted = false;
 
-                    // Keep the rubber feed wheel off until the launcher is up to speed.
-                    rubber.setPower(0);
-
+                    // Keep rubber/flywheel running continuously; gate stays in idle until at-speed.
+                    rubber.setPower(RUBBER_POWER);
                     FlyWheel.setVelocity(FLYWHEEL_VELOCITY);
+                    feedToFlyWheel.setPower(FEED_GATE_IDLE_POWER);
                 })
                 .setExecute(() -> {
                     long now = System.currentTimeMillis();
 
-                    // Overall timeout: end the program immediately.
+                    // Overall timeout: end the shoot gracefully so the auto can continue.
                     if (now - shootStartMs >= SHOOT_TIMEOUT_MS) {
-                        abortProgram();
+                        shootAborted = true;
                         return;
                     }
 
-                    // Any single step taking too long: end the program immediately.
-                    if (now - stepStartMs >= STEP_TIMEOUT_MS) {
-                        abortProgram();
+                    // Only apply step timeout while feeding; spin-up is bounded by SHOOT_TIMEOUT_MS.
+                    if (feeding && now - stepStartMs >= STEP_TIMEOUT_MS) {
+                        shootAborted = true;
                         return;
                     }
 
                     double velocity = FlyWheel.getVelocity();
+
+                    // Keep core systems active at all times (TeleOp-style).
+                    FlyWheel.setVelocity(FLYWHEEL_VELOCITY);
+                    rubber.setPower(RUBBER_POWER);
 
                     telemetry.addData("Balls launched", ballLaunch);
                     telemetry.addData("Feeding", feeding);
 
                     // Step 1: spin up / spin back up.
                     if (!feeding) {
-                        FlyWheel.setVelocity(FLYWHEEL_VELOCITY);
+                        // Hold/reverse gate while spinning up so balls don't feed early.
+                        feedToFlyWheel.setPower(FEED_GATE_IDLE_POWER);
 
                         boolean inRange =
                                 velocity >= FLYWHEEL_VELOCITY - SHOOT_VELOCITY_TOLERANCE
@@ -162,7 +173,6 @@ public class StudioAutoStraight extends OpMode {
                             atSpeedCount = 0;
 
                             feedToFlyWheel.setPower(SHOOT_FEED_POWER);
-                            rubber.setPower(RUBBER_POWER);
                         }
                         return;
                     }
@@ -182,7 +192,7 @@ public class StudioAutoStraight extends OpMode {
                     if (ballLeft || ballTimedOut) {
                         ballLaunch++;
                         feeding = false;
-                        stopShootingMotors();
+                        stopFeedGate();
 
                         // Next execute() starts step 1 again.
                         stepStartMs = now;
@@ -191,12 +201,9 @@ public class StudioAutoStraight extends OpMode {
                 })
                 .setDone(() -> ballLaunch >= BALLS_TO_SHOOT || shootAborted)
                 .setEnd(endCondition -> {
-                    stopShootingMotors();
-
-                    // Resume the intake/transfer after a normal shoot.
-                    if (!shootAborted) {
-                        rubber.setPower(RUBBER_POWER);
-                    }
+                    stopFeedGate();
+                    rubber.setPower(RUBBER_POWER);
+                    FlyWheel.setVelocity(FLYWHEEL_VELOCITY);
                 });
     }
     private Command prepareIntake() {
@@ -206,22 +213,18 @@ public class StudioAutoStraight extends OpMode {
             rightIntake.setPower(-1);
         });
     }
-    private void stopShootingMotors() {
-        feedToFlyWheel.setPower(0);
-        rubber.setPower(0);
+    private void stopFeedGate() {
+        // TeleOp-style: keep the gate spinning opposite when not actively feeding.
+        feedToFlyWheel.setPower(FEED_GATE_IDLE_POWER);
     }
-    private void abortProgram() {
-        shootAborted = true;
 
-        // Stop all hardware before ending the OpMode.
-        stopMechanisms();
-
-        // Ends the OpMode at the end of the current loop() iteration.
-        requestOpModeStop();
+    private void stopShootingMotors() {
+        stopFeedGate();
     }
     // This sequence puts all three paths together in order.
     private Command autoRoutine() {
         return sequential(
+                shoot(),
                 follow(follower, slant_to_short_park()),
                 instant(this::stopMechanisms)
         );
@@ -244,20 +247,31 @@ public class StudioAutoStraight extends OpMode {
         FlyWheel.setZeroPowerBehavior(DcMotorEx.ZeroPowerBehavior.FLOAT);
         FlyWheel.setMode(DcMotor.RunMode.STOP_AND_RESET_ENCODER);
         FlyWheel.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
+        FlyWheel.setDirection(DcMotorSimple.Direction.FORWARD);
+        FlyWheel.setPIDFCoefficients(DcMotor.RunMode.RUN_USING_ENCODER,
+                new PIDFCoefficients(FLYWHEEL_P, 0, 0, FLYWHEEL_F));
         // Initialize feedToFlyWheel, but do not give it power.
         feedToFlyWheel = hardwareMap.get(DcMotor.class, "Two");
     }
     // The start routine runs once.
     @Override
     public void start() {
+        // Start flywheel spin-up immediately; shoot() will only feed once it's at speed.
+        FlyWheel.setVelocity(FLYWHEEL_VELOCITY);
+        startMechanisms();
         schedule(autoRoutine());
-        // Run hardware for the entire autonomous, until all paths are completed.
-//        startMechanisms();
     }
 
     @Override
     public void loop() {
         follower.update();
+
+        // Keep core systems active at all times (TeleOp-style), even between/after commands.
+        intakeWheel.setPower(INTAKE_POWER);
+        rubber.setPower(RUBBER_POWER);
+        leftIntake.setPower(1);
+        rightIntake.setPower(-1);
+        FlyWheel.setVelocity(FLYWHEEL_VELOCITY);
 
         OpModeStorage.autonomousEndPose = follower.pose();
         Scheduler.execute();
@@ -273,6 +287,8 @@ public class StudioAutoStraight extends OpMode {
         leftIntake.setPower(1);
         rightIntake.setPower(-1);
         FlyWheel.setVelocity(FLYWHEEL_VELOCITY);
+        // TeleOp-style: keep gate spinning opposite when not feeding.
+        feedToFlyWheel.setPower(FEED_GATE_IDLE_POWER);
     }
 
     // Stop all hardware once all paths are completed.

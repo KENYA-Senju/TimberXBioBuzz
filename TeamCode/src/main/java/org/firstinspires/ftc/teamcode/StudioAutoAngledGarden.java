@@ -233,6 +233,18 @@ public class StudioAutoAngledGarden extends OpMode {
             telemetry.addData("Alliance tag", closest.label);
             telemetry.addData("Alliance tag range (in)", "%.1f", closest.rangeIn);
             telemetry.addData("Alliance tag bearing (deg)", "%.1f", closest.bearingDeg);
+
+            GoalTagVision.RobotFieldPose visionPose = goalTagVision.getRobotPose(GOAL_TAG_MAX_AGE_MS);
+            if (visionPose != null) {
+                telemetry.addData("Robot pose from tag (Pedro)", "x=%.1f y=%.1f h=%.1f deg",
+                        visionPose.pedroX(), visionPose.pedroY(), visionPose.pedroHeadingDeg());
+                telemetry.addData("Robot pose from tag (Field)", "x=%.1f y=%.1f yaw=%.1f deg",
+                        visionPose.fieldXIn, visionPose.fieldYIn, visionPose.yawDeg);
+                telemetry.addData("Robot pose tag source", "%s (%d%%, age %dms)",
+                        visionPose.label, visionPose.percentVisible, visionPose.ageMs);
+            } else {
+                telemetry.addData("Robot pose from tag", "unavailable (no fresh cluster pose)");
+            }
         } else {
             // No tag visible this frame. Leave alliance as-is (or UNKNOWN).
             telemetry.addData("Alliance detect", "no RED/BLUE tag visible");

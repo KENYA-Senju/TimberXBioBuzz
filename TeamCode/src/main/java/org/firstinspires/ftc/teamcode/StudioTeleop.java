@@ -111,9 +111,7 @@ public class StudioTeleop extends OpMode {
     private Follower follower;
     private GoalTagVision vision;
 
-    private Servo leftFlower;
-
-    private Servo rightFlower;
+    private Servo flowerIntake;
 
     private double targetFlyWheelVelocity = FLYWHEEL_VELOCITY;
     private double LOCK = 1;
@@ -121,6 +119,10 @@ public class StudioTeleop extends OpMode {
     private boolean SPIN = false;
     private boolean wasAPressed = false;
     private boolean wasRightBumperPressed = false;
+
+    // ---- Flower intake toggle (right stick button) ----
+    private boolean flowerIntakeOpen = false;
+    private boolean wasFlowerButtonPressed = false;
 
     // ---- Vision state ----
     private GoalTagVision.Alliance alliance = DEFAULT_ALLIANCE;
@@ -199,9 +201,7 @@ public class StudioTeleop extends OpMode {
         follower = Constants_New.create(hardwareMap);
 
         //CHANGE THIS AFTER TESTING
-       /* follower.setPose(OpModeStorage.autonomousEndPose);*/
-
-        follower.setPose(PoseFactory.degrees().of(57,9,90));
+       follower.setPose(OpModeStorage.autonomousEndPose);
 
         if (USE_VISION_LOCALIZATION || USE_APRILTAG_AIM) {
             vision = new GoalTagVision(hardwareMap, CAMERA_NAME);
@@ -214,8 +214,7 @@ public class StudioTeleop extends OpMode {
         rightIntake = hardwareMap.get(CRServo.class, "rightIntake");
         rubber = hardwareMap.get(DcMotor.class, "rubber");
         FlyWheel = hardwareMap.get(DcMotorEx.class, "FlyWheel");
-        leftFlower = hardwareMap.get(Servo.class, "leftFlower");
-        rightFlower = hardwareMap.get(Servo.class, "rightFlower");
+        flowerIntake = hardwareMap.get(Servo.class, "flowerIntake");
 
         feedToFlyWheel = hardwareMap.get(DcMotor.class, "Two");
         intakeWheel.setDirection(DcMotor.Direction.REVERSE);
@@ -338,6 +337,7 @@ public class StudioTeleop extends OpMode {
 
         follower.manual(forward, strafe, turn);
         handleFeedLock();
+        handleFlowerIntakeToggle();
 
         // Intake, flywheel, and rubber run for the entire teleop.
         intakeWheel.setPower(-1);
@@ -361,14 +361,11 @@ public class StudioTeleop extends OpMode {
             feedToFlyWheel.setPower(LOCK);
         }
 
-        if(gamepad1.dpad_left) {
-            leftFlower.setPosition(0);
-            rightFlower.setPosition(0);
+        if (gamepad1.dpad_left) {
+            flowerIntake.setPosition(0.8);
         }
-        if(gamepad1.dpad_right) {
-            leftFlower.setPosition(-0.75);
-            rightFlower.setPosition(0.75);
-
+        if (gamepad1.dpad_right) {
+            flowerIntake.setPosition(0.1);
         }
     }
 
@@ -379,6 +376,17 @@ public class StudioTeleop extends OpMode {
             feedToFlyWheel.setPower(LOCK);
         }
         wasRightBumperPressed = isRightBumperPressed;
+    }
+
+    /** Toggles flower intake servo between position 0 and 0.8 on right stick button press. */
+    private void handleFlowerIntakeToggle() {
+        boolean pressed = gamepad1.right_stick_button;
+        if (pressed && !wasFlowerButtonPressed) {
+            flowerIntakeOpen = !flowerIntakeOpen;
+            double position = flowerIntakeOpen ? 0.8 : 0.0;
+            flowerIntake.setPosition(position);
+        }
+        wasFlowerButtonPressed = pressed;
     }
 
     /** Right trigger holds the launch (shoot) sequence. Release cancels it. */
@@ -1276,6 +1284,7 @@ public class StudioTeleop extends OpMode {
         telemetry.addData("Aim mode", aimMode ? (launchState == LaunchState.SHOOTING ? "SHOOTING" : aimStatus) : aimStatus);
         telemetry.addData("Launch mode", launchMode ? launchState : "off");
         telemetry.addData("Launch status", launchStatus);
+        telemetry.addData("Flower intake position", flowerIntake.getPosition());
         if (launchMode && launchState == LaunchState.NAVIGATING && activeLaunchPosition != null) {
             telemetry.addData("Driving to position", activeLaunchPosition.name);
         }

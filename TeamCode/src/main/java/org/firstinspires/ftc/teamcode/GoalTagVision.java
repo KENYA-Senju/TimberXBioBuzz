@@ -42,7 +42,7 @@ public final class GoalTagVision {
      * origin, pointing forward and level.
      */
     private static final Position CAMERA_POSITION =
-            new Position(DistanceUnit.INCH, -6.0, 4.0, 8.5, 0);
+            new Position(DistanceUnit.INCH, 3, 5.5, 8, 0);
 
     /**
      * Offset yaw 0 / pitch -90 / roll 0 is the SDK's "camera points straight
@@ -50,7 +50,7 @@ public final class GoalTagVision {
      * 45 degrees, so pitch is -90 + 45 = -45.
      */
     private static final YawPitchRollAngles CAMERA_ORIENTATION =
-            new YawPitchRollAngles(AngleUnit.DEGREES, 0.0, -45.0, 0.0, 0);
+            new YawPitchRollAngles(AngleUnit.DEGREES, 0.0, -58.6, 0.0, 0);
 
     private static final double HIVE_PIVOT_HEIGHT_IN = BioBuzzField.HIVE_PIVOT_HEIGHT_IN;
     private static final double MAX_HIVE_TILT_RAD =
@@ -109,7 +109,7 @@ public final class GoalTagVision {
 
     /**
      * Absolute robot pose in the SDK field frame, already corrected for HIVE
-     * tilt.  Convert to Pedro coordinates with {@link #toPedroPose}.
+     * tilt.  Convert to Pedro coordinates with {@link
      */
     public static final class RobotFieldPose {
         /** Field-centre x, inches. */
@@ -169,6 +169,7 @@ public final class GoalTagVision {
                     .setOutputUnits(DistanceUnit.INCH, AngleUnit.DEGREES)
                     .setDrawTagOutline(true)
                     .setDrawTagID(true)
+                    .setLensIntrinsics(630.3342457176087,630.5002842071603, 314.84183949466683, 260.30722299832223)
                     .build();
 
             builtPortal = new VisionPortal.Builder()
