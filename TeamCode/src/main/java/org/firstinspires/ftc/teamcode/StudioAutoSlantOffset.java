@@ -37,7 +37,7 @@ public class StudioAutoSlantOffset extends OpMode {
     // ---- Shooter / launch sequence tuning (ported from StudioTeleop) ----
     private static final double FLYWHEEL_VELOCITY = 1020.0;
     private static final int BALLS_TO_SHOOT = 4;
-    private static final double SHOOT_VELOCITY_TOLERANCE = 10.0;
+    private static final double SHOOT_VELOCITY_TOLERANCE = 20;
     private static final double SHOOT_FEED_POWER = -1.0;   // launch/feed direction
     private static final double RUBBER_POWER = -0.5;
     private static final double FLYWHEEL_DROP_THRESHOLD = 100.0;

@@ -17,7 +17,7 @@ private double F = 18.1579;
 public class FlyWheelPIDFTuner extends OpMode{
     public DcMotorEx flywheelMotor;
 
-    public double highVelocity = 1150.0;
+    public double highVelocity = 1020.0;
     public double lowVelocity = 950;
 
     double curTargetVelocity = highVelocity;
